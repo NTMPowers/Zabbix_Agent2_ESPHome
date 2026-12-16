@@ -1,0 +1,192 @@
+# Wii Balance Board (Arduino framework) + Zabbix Agent 2 (zabbix_agent2)
+
+esphome:
+  name: wii-balance-board
+  friendly_name: "Wii Balance Board"
+
+esp32:
+  board: esp32dev
+  variant: esp32
+  framework:
+    type: arduino
+    sdkconfig_options:
+      CONFIG_BT_ENABLED: y
+      CONFIG_BLUEDROID_ENABLED: y
+      CONFIG_CLASSIC_BT_ENABLED: y
+      CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY: y
+      CONFIG_BTDM_CTRL_MODEM_SLEEP: n
+
+logger:
+  level: INFO
+
+web_server:
+  port: 80
+  version: 3
+  sorting_groups:
+    - id: readings
+      name: "Wii Balance Board"
+      sorting_weight: 10
+    - id: config
+      name: "Config"
+      sorting_weight: 30
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+debug:
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/NTMPowers/Wii_Balance_Board_ESPHome
+      ref: main
+    components: [wii_balance_board]
+    refresh: always
+
+  - source:
+      type: git
+      url: https://github.com/NTMPowers/Zabbix_Agent2_ESPHome
+      ref: main
+    components: [zabbix_agent2]
+    refresh: always
+
+globals:
+  - id: loading_offset
+    type: bool
+    initial_value: 'false'
+
+wii_balance_board:
+  id: wbb
+  led_pin: 22
+  led_inverted: true
+  temperature_sensor:
+    id: wbb_temperature
+    name: "Temperature"
+    web_server:
+      sorting_group_id: readings
+      sorting_weight: 30
+  reference_temperature_sensor:
+    id: wbb_reference_temperature
+    name: "Reference temperature"
+    web_server:
+      sorting_group_id: readings
+      sorting_weight: 40
+  battery_level:
+    id: wbb_battery
+    name: "Battery level"
+    web_server:
+      sorting_group_id: readings
+      sorting_weight: 20
+  weight:
+    id: wbb_weight
+    name: "Weight"
+    web_server:
+      sorting_group_id: readings
+      sorting_weight: 10
+  syncing:
+    id: wbb_syncing
+    name: "Syncing"
+    web_server:
+      sorting_group_id: config
+      sorting_weight: 30
+  ready_to_step_on:
+    id: wbb_ready_to_step_on
+    name: "Ready to weigh"
+    web_server:
+      sorting_group_id: readings
+      sorting_weight: 1
+  on_offset_loaded:
+    then:
+      - lambda: |-
+          id(loading_offset) = true;
+          char buf[16];
+          snprintf(buf, sizeof(buf), "%.2f", offset);
+          id(offset_text).publish_state(buf);
+          id(loading_offset) = false;
+  on_measurement:
+    then:
+      - logger.log:
+          format: "Weighed %.2f kg on %d%% battery"
+          args: ['weight', '(int) lroundf(id(wbb_battery).state)']
+
+sensor:
+  - platform: debug
+    free:
+      id: esp_free_heap
+      name: "ESP32 Free Heap"
+
+button:
+  - platform: template
+    name: "Start sync"
+    icon: "mdi:bluetooth-connect"
+    web_server:
+      sorting_group_id: config
+      sorting_weight: 20
+    on_press:
+      then:
+        - lambda: 'id(wbb)->sync(true);'
+  - platform: template
+    name: "Remove board"
+    icon: "mdi:bluetooth-off"
+    web_server:
+      sorting_group_id: config
+      sorting_weight: 40
+    on_press:
+      then:
+        - lambda: 'id(wbb)->remove_link_key();'
+  - platform: template
+    name: "Remove all boards"
+    icon: "mdi:delete-sweep"
+    web_server:
+      sorting_group_id: config
+      sorting_weight: 50
+    on_press:
+      then:
+        - lambda: 'id(wbb)->remove_all_link_keys();'
+
+text:
+  - platform: template
+    id: offset_text
+    name: "Weight offset"
+    mode: text
+    optimistic: true
+    web_server:
+      sorting_group_id: config
+      sorting_weight: 10
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: 'return !id(loading_offset);'
+            then:
+              - lambda: 'id(wbb)->set_offset(x);'
+
+zabbix_agent2:
+  hostname: "wii-balance-board"
+
+  server_active:
+    - "192.168.1.10"
+
+  items:
+    - key: "esp32.heap.free"
+      sensor: esp_free_heap
+      accuracy_decimals: 0
+
+    - key: "wii.weight"
+      sensor: wbb_weight
+      send_on_update: true
+      accuracy_decimals: 2
+
+    - key: "wii.battery"
+      sensor: wbb_battery
+      send_on_change: true
+      accuracy_decimals: 0
+
+    - key: "wii.temperature"
+      sensor: wbb_temperature
+      send_on_update: true
+      accuracy_decimals: 1

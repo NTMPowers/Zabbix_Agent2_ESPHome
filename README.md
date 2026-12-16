@@ -1,0 +1,151 @@
+# ESPHome Zabbix Agent 2 (`zabbix_agent2`)
+
+External ESPHome component implementing the Zabbix agent 2 protocol (version 8.0.0, variant 2) for ESP32: passive checks, active checks, sender (trapper) items, and TLS (`unencrypted`, PSK, or certificate) for outgoing and incoming connections.
+
+Built-in keys: `agent.ping`, `agent.version`, `agent.variant`, `agent.hostname`, `agent.hostmetadata`, `system.uptime`.
+
+Templates for Zabbix 8.0 are in [templates/](templates/): active, passive, and a Wii Balance Board variant.
+
+## Requirements
+
+- ESP32 family. ESP8266 is not supported.
+- Framework `esp-idf`, or `arduino` on ESPHome 2025.10 or later (requires `sdkconfig_options` support).
+- ESPHome's built-in `network`, `json`, and ESP-IDF `mbedtls` components.
+
+## Installation
+
+```yaml
+external_components:
+  - source:
+      type: git
+      url: https://github.com/NTMPowers/Zabbix_Agent2_ESPHome
+      ref: main
+    components: [zabbix_agent2]
+```
+
+## Configuration
+
+```yaml
+zabbix_agent2:
+  hostname: "my-esp32"
+  server:
+    - "192.168.1.10"
+  server_active:
+    - "192.168.1.10"
+  items:
+    - key: "esp32.temperature"
+      sensor: esp_internal_temp
+```
+
+### Options
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `hostname` | required | Zabbix host name. Must match the host name in Zabbix. |
+| `host_metadata` | `""` | Sent in active check requests for auto-registration. |
+| `host_interface` | `""` | Optional DNS/interface hint sent in active check requests. |
+| `listen_ip` | `""` | IPv4 address to listen on for passive checks; empty listens on all interfaces. Also sent as `ip` in active check requests. |
+| `listen_port` | `10050` | Port for passive checks (1024–32767). |
+| `server` | `[]` | Agent 2 `Server`: IPs, CIDRs, or DNS names allowed to connect for passive checks. If empty, passive checks are disabled and no port is listened on. |
+| `server_active` | `[]` | Agent 2 `ServerActive`: server/proxy addresses (`host:port`) to get active checks from. If empty, active checks are disabled. Also used as sender destination if `server_sender` is not set. |
+| `server_sender` | `[]` | Server/proxy addresses (`host:port`) for sender (trapper) data. Defaults to `server_active`, otherwise to usable `server` entries (plain IPs/DNS names or `/32` hosts) on port 10051. |
+| `source_ip` | `""` | Source IPv4 address for outgoing connections. Empty uses the default interface address. |
+| `refresh_active_checks` | `5s` | Interval for requesting updated active item lists from `server_active`. |
+| `heartbeat_frequency` | `60s` | Interval for `active check heartbeat` packets. `0` disables. |
+| `buffer_send` | `5s` | Maximum time active values are held before flushing. |
+| `buffer_size` | `1000` | Maximum buffered active values per cluster (2–65535). |
+| `timeout` | `3s` | Connect, TLS handshake, and read/write timeout. |
+| `tls_connect` | `unencrypted` | Agent 2 `TLSConnect` for outgoing connections (active checks/sender): `unencrypted`, `psk`, or `cert`. |
+| `tls_accept` | `unencrypted` | Agent 2 `TLSAccept` for incoming passive connections: `unencrypted`, `psk`, or `cert`. |
+| `tls_psk_identity` | — | Required when `tls_connect` or `tls_accept` is `psk`. |
+| `tls_psk_file` | — | Required when `tls_connect` or `tls_accept` is `psk`. Hex PSK (32–512 chars), as a file path or the value itself (e.g. from `!secret`). |
+| `tls_ca_file` | — | Required when `tls_connect` or `tls_accept` is `cert`. CA certificate, as a file path or inline PEM. |
+| `tls_cert_file` | — | Required when `tls_connect` or `tls_accept` is `cert`. Device certificate, as a file path or inline PEM. |
+| `tls_key_file` | — | Required when `tls_connect` or `tls_accept` is `cert`. Unencrypted device private key, as a file path or inline PEM. |
+| `tls_server_cert_issuer` | `""` | Optional RFC 4514 issuer DN the peer certificate must match. |
+| `tls_server_cert_subject` | `""` | Optional RFC 4514 subject DN the peer certificate must match. |
+
+For `server`, `server_active`, and `server_sender`, `host:port` accepts a single address, `;`-separated addresses for HA failover within a cluster, and `,`-separated addresses or a YAML list for independent clusters.
+
+### Items
+
+Each entry takes a `key` and one entity ID (`sensor`, `binary_sensor`, `text_sensor`, `switch`, `number`, or `select`), plus optional `send_on_change` and `send_on_update` (both default `false`), `accuracy_decimals` (0–6, sensor/number formatting), and `poller` (manual polling-component override).
+
+The two send options are independent:
+
+- `send_on_change: true` sends a trapper item only when the published value differs from the previous value.
+- `send_on_update: true` sends a trapper item on every publish, even when the value is unchanged. Use this for event-like measurements that can repeat the same value, such as successive weighings.
+
+Both can be enabled; `send_on_update` includes changes, so no duplicate sends occur. If neither is enabled, no trapper items are sent and bound polling sensors are refreshed on demand when Zabbix polls them. Background polling by ESPHome stays enabled when either send option is set on a polling sensor.
+
+### Sender action
+
+```yaml
+- zabbix_agent2.send:
+    key: "my.trapper.key"
+    value: "1"
+    # host: "other-host"
+```
+
+### TLS
+
+#### PSK
+
+Generate a 256-bit PSK (`openssl rand -hex 32`), store it in `secrets.yaml` as `zabbix_psk`, and configure:
+
+```yaml
+zabbix_agent2:
+  hostname: "my-esp32"
+  tls_connect: psk
+  tls_accept: psk
+  tls_psk_identity: "my-esp32-psk"
+  tls_psk_file: !secret zabbix_psk
+```
+
+In Zabbix, set the host encryption to PSK for connections to and from the host, with the same identity and PSK. For auto-registration, enable PSK with the same identity and PSK under Administration → General → Autoregistration.
+
+#### Certificates
+
+Place the CA certificate, device certificate, and unencrypted private key in a `certs/` directory next to the device YAML (ESPHome embeds them at build time):
+
+```yaml
+zabbix_agent2:
+  hostname: "my-esp32"
+  tls_connect: cert
+  tls_accept: cert
+  tls_ca_file: "certs/zabbix_ca.crt"
+  tls_cert_file: "certs/esp32.crt"
+  tls_key_file: "certs/esp32.key"
+  tls_server_cert_issuer: "CN=Zabbix CA"
+  tls_server_cert_subject: "CN=Zabbix Server"
+```
+
+`tls_server_cert_issuer` and `tls_server_cert_subject` take RFC 4514 DNs without spaces after commas. Get the exact format from a certificate with:
+
+```bash
+openssl x509 -in zabbix_server.crt -noout -issuer -subject \
+  -nameopt esc_2253,esc_ctrl,utf8,dump_nostr,dump_unknown,dump_der,sep_comma_plus,dn_rev,sname
+```
+
+## Testing
+
+```bash
+zabbix_get -s <ESP32_IP> -p 10050 -k agent.version
+# 8.0.0
+```
+
+```bash
+zabbix_get -s <ESP32_IP> -p 10050 --tls-connect psk \
+  --tls-psk-identity "esp32-zabbix-test-psk" \
+  --tls-psk-file /path/to/psk.txt -k agent.ping
+```
+
+Item types in Zabbix 8.0:
+
+- Polled on a schedule: Zabbix agent (passive) or Zabbix agent (active)
+- `zabbix_agent2.send` and `send_on_change: true`: Zabbix trapper
+- Built-in keys: Zabbix agent or Zabbix agent (active)
+
+## License
+
+AGPL-3.0-only. See [LICENSE](LICENSE).
