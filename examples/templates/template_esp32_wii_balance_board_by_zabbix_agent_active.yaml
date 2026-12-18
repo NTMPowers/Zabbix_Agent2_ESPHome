@@ -1,0 +1,57 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: d8ea9544427044e297b6394f5e43f8ba
+      name: Templates
+  templates:
+    - uuid: c65a4a11bb1048d6a4b28134bc59e1a7
+      template: 'ESP32 Wii Balance Board by Zabbix agent active'
+      name: 'ESP32 Wii Balance Board by Zabbix agent active'
+      description: 'Template for ESPHome ESP32 devices running the zabbix_agent2 component on the Arduino framework (Zabbix agent 2 protocol 8.0.0, active checks), combined with a Wii Balance Board scale whose readings are pushed via Zabbix sender (trapper).'
+      groups:
+        - name: Templates
+      items:
+        - uuid: 7fb62bcb0a6845ce9b5fe878841053bc
+          name: 'Zabbix agent ping'
+          type: ZABBIX_ACTIVE
+          key: agent.ping
+          description: 'The agent always returns 1. May be used with nodata() for availability checks.'
+          valuemap:
+            name: 'Zabbix agent ping status'
+        - uuid: 0c785c07ff1240f6872fce357a92d39a
+          name: 'ESP32 free heap'
+          type: ZABBIX_ACTIVE
+          key: esp32.heap.free
+          value_type: FLOAT
+          units: B
+          description: 'Free heap memory (ESPHome debug sensor, polled by Zabbix).'
+        - uuid: 985dad4a8e3f4b5a80ceb8409c92c0a0
+          name: 'Wii Balance Board weight'
+          type: TRAP
+          key: wii.weight
+          value_type: FLOAT
+          units: kg
+          allowed_hosts: '{HOST.IP}'
+          description: 'Weight measured by the Wii Balance Board in kg, including the per-board offset. Pushed by the agent via Zabbix sender (send_on_change) when a weighing completes.'
+        - uuid: 38fedd24bad6443db48b57cfa777db70
+          name: 'Wii Balance Board battery level'
+          type: TRAP
+          key: wii.battery
+          value_type: FLOAT
+          units: '%'
+          allowed_hosts: '{HOST.IP}'
+          description: 'Balance board battery level in percent. Pushed by the agent via Zabbix sender when published (once per connection).'
+        - uuid: f7f60d66ece44b14ae8a5260b944813d
+          name: 'Wii Balance Board temperature'
+          type: TRAP
+          key: wii.temperature
+          value_type: FLOAT
+          units: °C
+          allowed_hosts: '{HOST.IP}'
+          description: 'Balance board temperature in degrees Celsius. Pushed by the agent via Zabbix sender when published (once per connection).'
+      valuemaps:
+        - uuid: 695b8b019a8d4fa6a6f2c82b515f7eea
+          name: 'Zabbix agent ping status'
+          mappings:
+            - value: '1'
+              newvalue: Up

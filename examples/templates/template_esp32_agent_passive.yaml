@@ -1,0 +1,126 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: d8ea9544427044e297b6394f5e43f8ba
+      name: Templates
+  templates:
+    - uuid: b4497694794047c989125ce4b4a39cbf
+      template: 'ESP32 by Zabbix agent'
+      name: 'ESP32 by Zabbix agent'
+      description: 'Template for ESPHome ESP32 devices running the zabbix_agent2 component (Zabbix agent 2 protocol 8.0.0, passive checks).'
+      groups:
+        - name: Templates
+      items:
+        - uuid: fd095c9877e74159acef043bc8dc24a2
+          name: 'Zabbix agent host metadata'
+          key: agent.hostmetadata
+          delay: 1h
+          value_type: CHAR
+          description: 'Host metadata configured on the agent (host_metadata).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+        - uuid: c0b67a6f31a044c182a16a655cbc099f
+          name: 'Host name of Zabbix agent running'
+          key: agent.hostname
+          delay: 1h
+          value_type: CHAR
+          description: 'Hostname reported by the agent.'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+        - uuid: d1a3e4b597c241689aa7b149889fea85
+          name: 'Zabbix agent ping'
+          key: agent.ping
+          description: 'The agent always returns 1. May be used with nodata() for availability checks.'
+          valuemap:
+            name: 'Zabbix agent ping status'
+        - uuid: fd51ba22af83490fb9346dba9b8433d4
+          name: 'Zabbix agent version'
+          key: agent.version
+          delay: 1h
+          value_type: CHAR
+          description: 'Version of the Zabbix agent (protocol 8.0.0, variant 2).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+        - uuid: 79c19df8d1c7494298bdb6036160fe17
+          name: 'ESP32 free heap'
+          key: esp32.heap.free
+          value_type: FLOAT
+          units: B
+          description: 'Free heap memory.'
+        - uuid: 00242cd3d22143a5852d2be5b072d598
+          name: 'ESP32 IP address'
+          key: esp32.ip
+          delay: 5m
+          value_type: CHAR
+          description: 'IPv4 address of the ESP32 on the WiFi network.'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+        - uuid: 7d452eb72cb8449a91927543a8ef2015
+          name: 'ESP32 reset reason'
+          key: esp32.reset_reason
+          delay: 5m
+          value_type: CHAR
+          description: 'Reason for the last ESP32 reset.'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+        - uuid: ba07c7d1d62f428fa40e1e85fb7a92e2
+          name: 'ESP32 internal temperature'
+          key: esp32.temperature
+          value_type: FLOAT
+          units: °C
+          description: 'Internal temperature sensor reading.'
+        - uuid: d9e78b35c9a241de8d68586240467738
+          name: 'ESP32 test button event'
+          type: TRAP
+          key: esp32.test.button
+          allowed_hosts: '{HOST.IP}'
+          description: 'Sent by the agent when the Send Zabbix Test Event button is pressed.'
+        - uuid: 7b89ac65950d4e5bab0a110e568a3d05
+          name: 'ESP32 test number'
+          key: esp32.test.number
+          value_type: FLOAT
+          description: 'Template number entity (0-100), polled actively.'
+        - uuid: 282d6c0737f146f5a16d5eb6ab04f679
+          name: 'ESP32 test switch'
+          type: TRAP
+          key: esp32.test.switch
+          allowed_hosts: '{HOST.IP}'
+          description: 'Template switch state pushed by the agent on change (1=on, 0=off).'
+        - uuid: 7e887ecf48fb4027b6a8e7f48d956e84
+          name: 'ESP32 WiFi signal'
+          key: esp32.wifi.rssi
+          value_type: FLOAT
+          units: dBm
+          description: 'WiFi RSSI of the connected access point.'
+        - uuid: 29f6ccdef3d2438cb3160d174019c78e
+          name: 'ESP32 WiFi SSID'
+          key: esp32.wifi.ssid
+          delay: 5m
+          value_type: CHAR
+          description: 'SSID of the connected WiFi network.'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+        - uuid: 899fe7d43dbd4b8c86a2f40acff47e36
+          name: 'System uptime'
+          key: system.uptime
+          value_type: FLOAT
+          units: s
+          description: 'System uptime in seconds, as reported by the agent.'
+      valuemaps:
+        - uuid: 4e955f989228474181845745e6dd5264
+          name: 'Zabbix agent ping status'
+          mappings:
+            - value: '1'
+              newvalue: Up

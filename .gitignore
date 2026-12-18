@@ -1,0 +1,21 @@
+# Secrets and private keys
+secrets.yaml
+certs/
+*.key
+
+# ESPHome build artifacts
+.esphome/
+
+# Python
+__pycache__/
+*.pyc
+
+# Editor and OS files
+.vscode/
+.idea/
+*.code-workspace
+.DS_Store
+Thumbs.db
+
+# Partial downloads
+*.crdownload
