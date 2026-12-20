@@ -2,7 +2,7 @@
 
 External ESPHome component implementing the Zabbix agent 2 protocol (version 8.0.0, variant 2) for ESP32: passive checks, active checks, sender (trapper) items, and TLS (`unencrypted`, PSK, or certificate) for outgoing and incoming connections.
 
-Built-in keys: `agent.ping`, `agent.version`, `agent.variant`, `agent.hostname`, `agent.hostmetadata`, `agent.discovery`, `system.uptime`. See [Discovery](#discovery) for automatic item creation.
+Built-in keys: `agent.ping`, `agent.version`, `agent.variant`, `agent.hostname`, `agent.hostmetadata`, `system.uptime`, and `agent.discovery` when discovery is enabled.
 
 ## Requirements
 
@@ -65,7 +65,7 @@ zabbix_agent2:
 | `heartbeat_frequency` | `60s` | Interval for `active check heartbeat` packets. `0` disables. |
 | `buffer_send` | `5s` | Maximum time active values are held before flushing. |
 | `buffer_size` | `1000` | Maximum buffered active values per cluster (2–65535). |
-| `discovery` | `false` | Use `esp32[...]` keys for discovered items. Disabled preserves unwrapped item keys. |
+| `discovery` | `false` | Enable `agent.discovery` and `esp32[...]` discovery keys. |
 | `timeout` | `10s` | Connect, TLS handshake, and read/write timeout. |
 | `tls_connect` | `unencrypted` | Agent 2 `TLSConnect` for outgoing connections (active checks/sender): `unencrypted`, `psk`, or `cert`. |
 | `tls_accept` | `unencrypted` | Agent 2 `TLSAccept` for incoming passive connections: `unencrypted`, `psk`, or `cert`. |
@@ -98,7 +98,7 @@ Autoregistration uses `server_active` and requires an autoregistration action on
 
 The `agent.discovery` key returns discovery data for the entities listed in `zabbix_agent2.items`, including their names, units, and other metadata. The [example discovery template](examples/templates/template_esp32_agent_discovery.yaml) uses this data to create numeric or text items, using active checks or trapper delivery according to each item's settings.
 
-The example template uses an active discovery check, so `server_active` must be configured. Set `discovery: true` to use its `esp32[...]` item keys.
+The example template uses an active discovery check, so `server_active` must be configured.
 
 ```yaml
 zabbix_agent2:
@@ -121,14 +121,16 @@ The entity IDs in the example must be defined elsewhere in the ESPHome YAML. Dis
 
 | Setting | Behavior |
 | :--- | :--- |
-| `key` | Required unique item key. The template wraps it as `esp32[<key>,<category>]`. |
+| `key` | Required unique item key. |
 | `name` | The Zabbix item name. Defaults to the ESPHome entity name when omitted or empty. |
 | Entity ID | Exactly one of `sensor`, `binary_sensor`, `text_sensor`, `switch`, `number`, or `select`. |
 | `send_on_change`, `send_on_update` | Both default to `false`, creating an active item. Enable either to create a trapper item that sends values on change or on every publication, respectively. |
 | `accuracy_decimals` | Optional number of decimal places for sensor and number values, from 0 to 6. Sensors otherwise use their entity accuracy. |
 | `poller` | Optional ID of the entity's polling component when it cannot be identified automatically. |
 
-With `discovery: false` (the default), Zabbix uses the configured keys, such as `env.temperature` and `button.a`. With `discovery: true`, the example template uses:
+With `discovery: false` (the default), `agent.discovery` is unsupported and item keys are unchanged. For example, Zabbix polls `env.temperature`, and the agent sends `button.a`.
+
+With `discovery: true`, the agent responds to wrapped keys for polled items and sends wrapped keys for trapper items:
 
 | Item | Zabbix key |
 | :--- | :--- |
@@ -137,7 +139,7 @@ With `discovery: false` (the default), Zabbix uses the configured keys, such as 
 | Polled text `status` | `esp32[status,pt]` |
 | Trapper text `status` | `esp32[status,tt]` |
 
-Discovery also wraps sender keys; existing unwrapped trapper items must use the corresponding wrapped keys. Built-in keys work in either form regardless of this setting, for example `agent.ping` and `esp32[agent.ping,pn]`. `agent.discovery` is also available in either mode.
+The agent still accepts unwrapped keys for polling. Existing trapper items must use the wrapped keys when discovery is enabled. Built-in keys, such as `agent.ping`, are not wrapped.
 
 For active items, the polling interval is taken from the associated ESPHome polling component's `update_interval`, rounded down to whole seconds with a minimum of 1 second. If there is no usable polling interval, it defaults to `1m`. Trapper items are sent on publication rather than on a Zabbix polling schedule.
 

@@ -85,6 +85,8 @@ std::string ZabbixAgent2Component::wrap_key_(const std::string &key) const {
 }
 
 std::string ZabbixAgent2Component::unwrap_key_(const std::string &key) const {
+  if (!this->discovery_enabled_)
+    return key;
   std::string open = "esp32[";
   if (key.size() > open.size() + 1 && key.rfind(open, 0) == 0 && key.back() == ']') {
     std::string inner = key.substr(open.size(), key.size() - open.size() - 1);
@@ -476,7 +478,7 @@ void ZabbixAgent2Component::refresh_pollers_for_keys_(const std::vector<std::str
   if (this->snapshot_mutex_ != nullptr &&
       xSemaphoreTake(this->snapshot_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
     for (const auto &k : keys) {
-      const std::string lookup_key = this->discovery_enabled_ ? this->unwrap_key_(k) : k;
+      const std::string lookup_key = this->unwrap_key_(k);
       for (const auto &snap : this->snapshots_) {
         if (snap.key == lookup_key && snap.poller != nullptr) {
           if (std::find(pollers.begin(), pollers.end(), snap.poller) == pollers.end()) {
@@ -762,39 +764,42 @@ static std::string build_discovery_json(const std::vector<BoundEntity> &entities
 ZabbixAgent2Component::KeyEvalResult ZabbixAgent2Component::eval_key_(const std::string &key,
                                                                      std::string &out_value,
                                                                      std::string &out_error) {
-  const std::string builtin_key = this->unwrap_key_(key);
-  if (builtin_key == "agent.ping") {
+  if (key == "agent.ping") {
     out_value = "1";
     return KeyEvalResult::OK;
   }
-  if (builtin_key == "agent.version") {
+  if (key == "agent.version") {
     out_value = ZABBIX_AGENT_VERSION;
     return KeyEvalResult::OK;
   }
-  if (builtin_key == "agent.variant") {
+  if (key == "agent.variant") {
     out_value = "2";
     return KeyEvalResult::OK;
   }
-  if (builtin_key == "agent.hostname") {
+  if (key == "agent.hostname") {
     out_value = this->hostname_;
     return KeyEvalResult::OK;
   }
-  if (builtin_key == "agent.hostmetadata") {
+  if (key == "agent.hostmetadata") {
     out_value = this->host_metadata_;
     return KeyEvalResult::OK;
   }
-  if (builtin_key == "system.uptime") {
+  if (key == "system.uptime") {
     out_value = std::to_string(esp_timer_get_time() / 1000000);
     return KeyEvalResult::OK;
   }
-  if (builtin_key == "agent.discovery" || builtin_key.rfind("agent.discovery[", 0) == 0) {
+  if (key == "agent.discovery" || key.rfind("agent.discovery[", 0) == 0) {
+    if (!this->discovery_enabled_) {
+      out_error = "Unsupported item key.";
+      return KeyEvalResult::UNSUPPORTED;
+    }
     out_value = build_discovery_json(this->entities_);
     return KeyEvalResult::OK;
   }
 
   if (this->snapshot_mutex_ != nullptr &&
       xSemaphoreTake(this->snapshot_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
-    const std::string &lookup_key = this->discovery_enabled_ ? builtin_key : key;
+    const std::string lookup_key = this->unwrap_key_(key);
     for (const auto &snap : this->snapshots_) {
       if (snap.key == lookup_key) {
         bool ok = snap.has_state;
