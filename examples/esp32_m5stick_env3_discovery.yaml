@@ -6,6 +6,25 @@
 esphome:
   name: m5stick-env3
   friendly_name: "M5Stick ENV III"
+  on_boot:
+    priority: 600
+    then:
+      - lambda: |-
+          const uint8_t address = 0x34;
+          const uint8_t enable_register = 0x12;
+          uint8_t enabled;
+          if (id(bus_power).write_readv(address, &enable_register, 1, &enabled, 1) != i2c::ERROR_OK) {
+            ESP_LOGE("axp192", "Failed to read display power settings");
+            return;
+          }
+          const uint8_t voltage[] = {0x28, 0xCC};
+          const uint8_t power[] = {0x12, static_cast<uint8_t>(enabled | 0x0C)};
+          if (id(bus_power).write(address, voltage, sizeof(voltage)) != i2c::ERROR_OK ||
+              id(bus_power).write(address, power, sizeof(power)) != i2c::ERROR_OK) {
+            ESP_LOGE("axp192", "Failed to enable display power");
+            return;
+          }
+          ESP_LOGI("axp192", "Display power enabled");
 
 esp32:
   board: m5stick-c
@@ -35,12 +54,15 @@ external_components:
     components: [zabbix_agent2]
     refresh: always
 
-# ENV III hat I2C bus (SDA GPIO0, SCL GPIO26)
 i2c:
-  id: bus_env
-  sda: GPIO0
-  scl: GPIO26
-  scan: true
+  - id: bus_power
+    sda: GPIO21
+    scl: GPIO22
+  # ENV III hat I2C bus (SDA GPIO0, SCL GPIO26)
+  - id: bus_env
+    sda: GPIO0
+    scl: GPIO26
+    scan: true
 
 # Display SPI bus (ST7789V on the M5StickC Plus)
 spi:
