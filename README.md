@@ -96,11 +96,9 @@ Autoregistration uses `server_active` and requires an autoregistration action on
 
 ### Discovery
 
-The [generic discovery template](examples/templates/template_esp32_agent_discovery.yaml) uses the active `agent.discovery` check to create Zabbix items from the entries in `zabbix_agent2.items`. It selects a numeric or text item and active or trapper access based on each entity and its send settings. Names, units and other entity metadata are included in the discovery data.
+The `agent.discovery` key returns discovery data for the entities listed in `zabbix_agent2.items`, including their names, units, and other metadata. The [generic discovery template](examples/templates/template_esp32_agent_discovery.yaml) uses this data to create numeric or text items, using active checks or trapper delivery according to each item's settings.
 
-1. Import the template into Zabbix 8.0 and link **ESP32 by Zabbix agent discovery** to the host.
-2. Set `key_prefix: "esp32"`, configure `server_active`, and list the entities to discover in the ESPHome YAML. Configure TLS to match the host.
-3. Flash the device. Zabbix creates or updates items when the discovery rule runs.
+The template uses an active discovery check, so `server_active` must be configured. It expects `key_prefix: "esp32"` for the discovered item keys.
 
 ```yaml
 zabbix_agent2:
@@ -124,15 +122,15 @@ The entity IDs in the example must be defined elsewhere in the ESPHome YAML. Dis
 | Setting | Behavior |
 | :--- | :--- |
 | `key` | Required unique item key. The template wraps it as `esp32[<key>,<category>]`. |
-| `name` | Zabbix item name; defaults to the ESPHome entity name when omitted or empty. |
+| `name` | The Zabbix item name. Defaults to the ESPHome entity name when omitted or empty. |
 | Entity ID | Exactly one of `sensor`, `binary_sensor`, `text_sensor`, `switch`, `number`, or `select`. |
-| `send_on_change`, `send_on_update` | Both default to `false`: Zabbix creates an active item. Enable either to create a trapper item; values are sent on changes or every publish, respectively. |
-| `accuracy_decimals` | Optional value formatting for sensors and numbers, from 0 to 6. Sensors otherwise use their entity accuracy. |
-| `poller` | Optional ID of the entity's polling component, if it cannot be identified automatically. |
+| `send_on_change`, `send_on_update` | Both default to `false`, creating an active item. Enable either to create a trapper item that sends values on change or on every publication, respectively. |
+| `accuracy_decimals` | Optional number of decimal places for sensor and number values, from 0 to 6. Sensors otherwise use their entity accuracy. |
+| `poller` | Optional ID of the entity's polling component when it cannot be identified automatically. |
 
 For active items, the polling interval is taken from the associated ESPHome polling component's `update_interval`, rounded down to whole seconds with a minimum of 1 second. If there is no usable polling interval, it defaults to `1m`. Trapper items are sent on publication rather than on a Zabbix polling schedule.
 
-The template's discovery rule runs every `1h` and deletes no-longer-discovered items after `30d`; both settings can be changed in Zabbix. Firmware changes appear after the next discovery run. `refresh_active_checks` (default `60s`) controls how often the device refreshes its active-check list, not the discovery rule's schedule.
+The template's discovery rule runs every `1h` and deletes items that are no longer discovered after `30d`. Both settings can be changed in Zabbix. Changes to configured items are reflected when the rule next runs. `refresh_active_checks` (default `60s`) controls how often the device refreshes its active-check list, not the discovery rule's schedule.
 
 ### Sender action
 
