@@ -128,8 +128,6 @@ The entity IDs in the example must be defined elsewhere in the ESPHome YAML. Dis
 | `accuracy_decimals` | Optional number of decimal places for sensor and number values, from 0 to 6. Sensors otherwise use their entity accuracy. |
 | `poller` | Optional ID of the entity's polling component when it cannot be identified automatically. |
 
-With `discovery: false` (the default), `agent.discovery` is unsupported and item keys are unchanged. For example, Zabbix polls `env.temperature`, and the agent sends `button.a`.
-
 With `discovery: true`, the agent responds to wrapped keys for polled items and sends wrapped keys for trapper items:
 
 | Item type | `discovery: false` | `discovery: true` |
@@ -147,12 +145,21 @@ The template's discovery rule runs every `1h` and deletes items that are no long
 
 ### Sender action
 
+Use `zabbix_agent2.send` in an automation to send a value to a Zabbix trapper item. The target host must have a trapper item with the matching key.
+
 ```yaml
-- zabbix_agent2.send:
-    key: "my.trapper.key"
-    value: "1"
-    # host: "other-host"
+button:
+  - platform: template
+    name: "Send event"
+    on_press:
+      - zabbix_agent2.send:
+          key: "my.trapper.key"
+          value: "1"
 ```
+
+`key` and `value` are required. The optional `host` selects another Zabbix host; otherwise, the configured `hostname` is used. All three support ESPHome lambdas. The destination is `server_sender`, `server_active`, or `server`, in that order.
+
+With discovery enabled, sender keys are wrapped as shown above. A key not listed under `items` uses the numeric trapper suffix (`tn`); supply the full wrapped key, such as `esp32[my.text.key,tt]`, for an unlisted text trapper.
 
 ### TLS
 
