@@ -132,12 +132,12 @@ With `discovery: false` (the default), `agent.discovery` is unsupported and item
 
 With `discovery: true`, the agent responds to wrapped keys for polled items and sends wrapped keys for trapper items:
 
-| Item | Zabbix key |
-| :--- | :--- |
-| Polled numeric `env.temperature` | `esp32[env.temperature,pn]` |
-| Trapper numeric `button.a` | `esp32[button.a,tn]` |
-| Polled text `status` | `esp32[status,pt]` |
-| Trapper text `status` | `esp32[status,tt]` |
+| Item type | `discovery: false` | `discovery: true` |
+| :--- | :--- | :--- |
+| Polled numeric | `env.temperature` | `esp32[env.temperature,pn]` |
+| Trapper numeric | `button.a` | `esp32[button.a,tn]` |
+| Polled text | `status` | `esp32[status,pt]` |
+| Trapper text | `status` | `esp32[status,tt]` |
 
 The agent still accepts unwrapped keys for polling. Existing trapper items must use the wrapped keys when discovery is enabled. Built-in keys, such as `agent.ping`, are not wrapped.
 
