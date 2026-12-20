@@ -81,7 +81,7 @@ For `server`, `server_active`, and `server_sender`, `host:port` accepts a single
 
 ### Items
 
-Each entry takes a `key` and one entity ID (`sensor`, `binary_sensor`, `text_sensor`, `switch`, `number`, or `select`), plus optional `name`, `send_on_change` and `send_on_update` (both default `false`), `accuracy_decimals` (0–6, sensor/number formatting), and `poller` (manual polling-component override). The item `name` controls the name returned by discovery and used by the discovery template; if omitted or empty, it defaults to the ESPHome entity name.
+Each entry takes a `key` and one entity ID (`sensor`, `binary_sensor`, `text_sensor`, `switch`, `number`, or `select`), plus optional `name`, `description`, `send_on_change` and `send_on_update` (both default `false`), `accuracy_decimals` (0–6, sensor/number formatting), and `poller` (manual polling-component override). The item `name` controls the name returned by discovery and used by the discovery template; if omitted or empty, it defaults to the ESPHome entity name.
 
 The two send options are independent:
 
@@ -96,7 +96,7 @@ Autoregistration uses `server_active` and requires an autoregistration action on
 
 ### Discovery
 
-The `agent.discovery` key returns discovery data for the entities listed in `zabbix_agent2.items`, including their names, units, and other metadata. The [example discovery template](examples/templates/template_esp32_agent_discovery.yaml) uses this data to create numeric or text items, using active checks or trapper delivery according to each item's settings.
+The `agent.discovery` key returns discovery data for the entities listed in `zabbix_agent2.items`, including their names, units, and other metadata. The [example discovery template](examples/templates/template_esp32_agent_discovery.yaml) creates unsigned integer items for binary sensors and switches, float items for sensors and numbers, and text items for text sensors and selects, using active checks or trapper delivery according to each item's settings.
 
 The example template uses an active discovery check, so `server_active` must be configured.
 
@@ -109,6 +109,7 @@ zabbix_agent2:
   items:
     - key: "env.temperature"
       name: "Room temperature"
+      description: "Temperature in the living room"
       sensor: room_temperature
       accuracy_decimals: 1
     - key: "button.a"
@@ -123,6 +124,7 @@ The entity IDs in the example must be defined elsewhere in the ESPHome YAML. Dis
 | :--- | :--- |
 | `key` | Required unique item key. |
 | `name` | The Zabbix item name. Defaults to the ESPHome entity name when omitted or empty. |
+| `description` | The Zabbix item description. Defaults to a description generated from the entity metadata when omitted. |
 | Entity ID | Exactly one of `sensor`, `binary_sensor`, `text_sensor`, `switch`, `number`, or `select`. |
 | `send_on_change`, `send_on_update` | Both default to `false`, creating an active item. Enable either to create a trapper item that sends values on change or on every publication, respectively. |
 | `accuracy_decimals` | Optional number of decimal places for sensor and number values, from 0 to 6. Sensors otherwise use their entity accuracy. |
@@ -132,8 +134,10 @@ With `discovery: true`, the agent responds to wrapped keys for polled items and 
 
 | Item type | `discovery: false` | `discovery: true` |
 | :--- | :--- | :--- |
-| Polled numeric | `env.temperature` | `esp32[env.temperature,pn]` |
-| Trapper numeric | `button.a` | `esp32[button.a,tn]` |
+| Polled float | `env.temperature` | `esp32[env.temperature,pf]` |
+| Trapper float | `weight` | `esp32[weight,tf]` |
+| Polled integer | `door.open` | `esp32[door.open,pi]` |
+| Trapper integer | `button.a` | `esp32[button.a,ti]` |
 | Polled text | `status` | `esp32[status,pt]` |
 | Trapper text | `status` | `esp32[status,tt]` |
 
@@ -159,7 +163,7 @@ button:
 
 `key` and `value` are required. The optional `host` selects another Zabbix host; otherwise, the configured `hostname` is used. All three support ESPHome lambdas. The destination is `server_sender`, `server_active`, or `server`, in that order.
 
-With discovery enabled, sender keys are wrapped as shown above. A key not listed under `items` uses the numeric trapper suffix (`tn`); supply the full wrapped key, such as `esp32[my.text.key,tt]`, for an unlisted text trapper.
+With discovery enabled, sender keys are wrapped as shown above. A key not listed under `items` uses the float trapper suffix (`tf`); supply the full wrapped key, such as `esp32[my.text.key,tt]`, for an unlisted text trapper.
 
 ### TLS
 

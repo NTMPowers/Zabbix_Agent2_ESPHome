@@ -51,6 +51,7 @@ CONF_TLS_SERVER_CERT_ISSUER = "tls_server_cert_issuer"
 CONF_TLS_SERVER_CERT_SUBJECT = "tls_server_cert_subject"
 
 CONF_ITEMS = "items"
+CONF_DESCRIPTION = "description"
 CONF_SENSOR = "sensor"
 CONF_BINARY_SENSOR = "binary_sensor"
 CONF_TEXT_SENSOR = "text_sensor"
@@ -283,6 +284,7 @@ ENTITY_SCHEMA = cv.All(
             cv.Optional(CONF_SEND_ON_UPDATE, default=False): cv.boolean,
             cv.Optional(CONF_ACCURACY_DECIMALS): cv.int_range(min=0, max=6),
             cv.Optional(CONF_NAME, default=""): cv.All(cv.string_strict, cv.Length(max=255)),
+            cv.Optional(CONF_DESCRIPTION): cv.string_strict,
         }
     ),
     cv.has_exactly_one_key(
@@ -463,49 +465,51 @@ async def to_code(config):
         send_on_update = item[CONF_SEND_ON_UPDATE]
         decimals = item.get(CONF_ACCURACY_DECIMALS, -1)
         item_name = item.get(CONF_NAME, "")
+        description = item.get(CONF_DESCRIPTION, "")
+        has_description = CONF_DESCRIPTION in item
 
         if CONF_SENSOR in item:
             ent = await cg.get_variable(item[CONF_SENSOR])
             poller = await _resolve_poller(item, item[CONF_SENSOR])
             if poller is not None:
-                cg.add(var.bind_sensor(key, ent, send_on_change, send_on_update, decimals, item_name, poller))
+                cg.add(var.bind_sensor(key, ent, send_on_change, send_on_update, decimals, item_name, description, has_description, poller))
             else:
-                cg.add(var.bind_sensor(key, ent, send_on_change, send_on_update, decimals, item_name))
+                cg.add(var.bind_sensor(key, ent, send_on_change, send_on_update, decimals, item_name, description, has_description))
         elif CONF_BINARY_SENSOR in item:
             ent = await cg.get_variable(item[CONF_BINARY_SENSOR])
             poller = await _resolve_poller(item, item[CONF_BINARY_SENSOR])
             if poller is not None:
-                cg.add(var.bind_binary_sensor(key, ent, send_on_change, send_on_update, item_name, poller))
+                cg.add(var.bind_binary_sensor(key, ent, send_on_change, send_on_update, item_name, description, has_description, poller))
             else:
-                cg.add(var.bind_binary_sensor(key, ent, send_on_change, send_on_update, item_name))
+                cg.add(var.bind_binary_sensor(key, ent, send_on_change, send_on_update, item_name, description, has_description))
         elif CONF_TEXT_SENSOR in item:
             ent = await cg.get_variable(item[CONF_TEXT_SENSOR])
             poller = await _resolve_poller(item, item[CONF_TEXT_SENSOR])
             if poller is not None:
-                cg.add(var.bind_text_sensor(key, ent, send_on_change, send_on_update, item_name, poller))
+                cg.add(var.bind_text_sensor(key, ent, send_on_change, send_on_update, item_name, description, has_description, poller))
             else:
-                cg.add(var.bind_text_sensor(key, ent, send_on_change, send_on_update, item_name))
+                cg.add(var.bind_text_sensor(key, ent, send_on_change, send_on_update, item_name, description, has_description))
         elif CONF_SWITCH in item:
             ent = await cg.get_variable(item[CONF_SWITCH])
             poller = await _resolve_poller(item, item[CONF_SWITCH])
             if poller is not None:
-                cg.add(var.bind_switch(key, ent, send_on_change, send_on_update, item_name, poller))
+                cg.add(var.bind_switch(key, ent, send_on_change, send_on_update, item_name, description, has_description, poller))
             else:
-                cg.add(var.bind_switch(key, ent, send_on_change, send_on_update, item_name))
+                cg.add(var.bind_switch(key, ent, send_on_change, send_on_update, item_name, description, has_description))
         elif CONF_NUMBER in item:
             ent = await cg.get_variable(item[CONF_NUMBER])
             poller = await _resolve_poller(item, item[CONF_NUMBER])
             if poller is not None:
-                cg.add(var.bind_number(key, ent, send_on_change, send_on_update, decimals, item_name, poller))
+                cg.add(var.bind_number(key, ent, send_on_change, send_on_update, decimals, item_name, description, has_description, poller))
             else:
-                cg.add(var.bind_number(key, ent, send_on_change, send_on_update, decimals, item_name))
+                cg.add(var.bind_number(key, ent, send_on_change, send_on_update, decimals, item_name, description, has_description))
         elif CONF_SELECT in item:
             ent = await cg.get_variable(item[CONF_SELECT])
             poller = await _resolve_poller(item, item[CONF_SELECT])
             if poller is not None:
-                cg.add(var.bind_select(key, ent, send_on_change, send_on_update, item_name, poller))
+                cg.add(var.bind_select(key, ent, send_on_change, send_on_update, item_name, description, has_description, poller))
             else:
-                cg.add(var.bind_select(key, ent, send_on_change, send_on_update, item_name))
+                cg.add(var.bind_select(key, ent, send_on_change, send_on_update, item_name, description, has_description))
 
 
 ZABBIX_SEND_SCHEMA = cv.Schema(

@@ -39,6 +39,23 @@ static const char *const TAG = "zabbix_agent2";
 static constexpr size_t MAX_ZBX_PACKET_SIZE = 262144;
 static constexpr int64_t SENDER_MAX_AGE_MS = 5000;
 
+enum class DiscoveryValueType : uint8_t { INT, FLOAT, TEXT };
+
+static DiscoveryValueType discovery_value_type(EntityDomain domain) {
+  switch (domain) {
+    case EntityDomain::BINARY_SENSOR:
+    case EntityDomain::SWITCH:
+      return DiscoveryValueType::INT;
+    case EntityDomain::TEXT_SENSOR:
+    case EntityDomain::SELECT:
+      return DiscoveryValueType::TEXT;
+    case EntityDomain::SENSOR:
+    case EntityDomain::NUMBER:
+      return DiscoveryValueType::FLOAT;
+  }
+  return DiscoveryValueType::FLOAT;
+}
+
 struct PassiveTaskCtx {
   ZabbixAgent2Component *self;
   int fd;
@@ -71,13 +88,20 @@ std::string ZabbixAgent2Component::wrap_key_(const std::string &key) const {
   std::string open = "esp32[";
   if (key.rfind(open, 0) == 0 && key.back() == ']')
     return key;
-  // Category suffix keeps discovery prototype keys unique per
-  // access/value-type category: tn=trapper numeric, tt=trapper text.
-  const char *suffix = "tn";
+  const char *suffix = "tf";
   for (const auto &ent : this->entities_) {
     if (ent.key == key) {
-      if (ent.domain == EntityDomain::TEXT_SENSOR || ent.domain == EntityDomain::SELECT)
-        suffix = "tt";
+      switch (discovery_value_type(ent.domain)) {
+        case DiscoveryValueType::INT:
+          suffix = "ti";
+          break;
+        case DiscoveryValueType::FLOAT:
+          suffix = "tf";
+          break;
+        case DiscoveryValueType::TEXT:
+          suffix = "tt";
+          break;
+      }
       break;
     }
   }
@@ -93,7 +117,8 @@ std::string ZabbixAgent2Component::unwrap_key_(const std::string &key) const {
     size_t comma = inner.rfind(',');
     if (comma != std::string::npos) {
       std::string suffix = inner.substr(comma + 1);
-      if (suffix == "tn" || suffix == "tt" || suffix == "pn" || suffix == "pt")
+      if (suffix == "ti" || suffix == "tf" || suffix == "tt" ||
+          suffix == "pi" || suffix == "pf" || suffix == "pt")
         inner = inner.substr(0, comma);
     }
     return inner;
@@ -640,7 +665,9 @@ static std::string build_discovery_json(const std::vector<BoundEntity> &entities
     }
 
     const char *entity_name = "";
-    const char *value_type = "numeric";
+    const DiscoveryValueType type = discovery_value_type(ent.domain);
+    const char *value_type = type == DiscoveryValueType::INT ? "int" :
+                             type == DiscoveryValueType::TEXT ? "text" : "float";
     std::string accuracy;
     std::string state_class;
     switch (ent.domain) {
@@ -682,7 +709,6 @@ static std::string build_discovery_json(const std::vector<BoundEntity> &entities
         break;
       case EntityDomain::TEXT_SENSOR:
         entity_name = "text_sensor";
-        value_type = "text";
         break;
       case EntityDomain::SWITCH:
         entity_name = "switch";
@@ -694,33 +720,28 @@ static std::string build_discovery_json(const std::vector<BoundEntity> &entities
         break;
       case EntityDomain::SELECT:
         entity_name = "select";
-        value_type = "text";
         break;
     }
     const bool is_trapper = ent.send_on_change || ent.send_on_update;
-    const bool is_text = std::string(value_type) == "text";
     const char *access = is_trapper ? "trapper" : "poll";
     std::string delay_str = "1m";
     if (ent.poll_interval_ms > 0 && ent.poll_interval_ms != SCHEDULER_DONT_RUN)
       delay_str = std::to_string(std::max<uint32_t>(ent.poll_interval_ms / 1000, 1)) + "s";
-    std::string description = name.empty() ? entity_name : name;
-    description += " (";
-    description += entity_name;
-    if (!unit.empty())
-      description += ", unit: " + unit;
-    if (!device_class.empty())
-      description += ", device class: " + device_class;
-    if (!state_class.empty())
-      description += ", state class: " + state_class;
-    if (!accuracy.empty())
-      description += ", accuracy: " + accuracy;
-    description += ")";
-    // Empty for the matching category (clean item names), "[xx]" otherwise,
-    // so discovery overrides can tell the four prototypes apart by name.
-    const char *suf_tn = (is_trapper && !is_text) ? "" : " [tn]";
-    const char *suf_tt = (is_trapper && is_text) ? "" : " [tt]";
-    const char *suf_pn = (!is_trapper && !is_text) ? "" : " [pn]";
-    const char *suf_pt = (!is_trapper && is_text) ? "" : " [pt]";
+    std::string description = ent.description;
+    if (!ent.has_description) {
+      description = name.empty() ? entity_name : name;
+      description += " (";
+      description += entity_name;
+      if (!unit.empty())
+        description += ", unit: " + unit;
+      if (!device_class.empty())
+        description += ", device class: " + device_class;
+      if (!state_class.empty())
+        description += ", state class: " + state_class;
+      if (!accuracy.empty())
+        description += ", accuracy: " + accuracy;
+      description += ")";
+    }
 
     if (!first)
       out += ',';
@@ -737,7 +758,7 @@ static std::string build_discovery_json(const std::vector<BoundEntity> &entities
     out += json_escape_string(device_class);
     out += "\",\"{#ACCESS}\":\"";
     out += access;
-    out += "\",\"{#VALUETYPE}\":\"";
+    out += "\",\"{#TYPE}\":\"";
     out += value_type;
     out += "\",\"{#ACCURACY}\":\"";
     out += accuracy;
@@ -747,14 +768,6 @@ static std::string build_discovery_json(const std::vector<BoundEntity> &entities
     out += json_escape_string(state_class);
     out += "\",\"{#DESCRIPTION}\":\"";
     out += json_escape_string(description);
-    out += "\",\"{#SUF_TN}\":\"";
-    out += suf_tn;
-    out += "\",\"{#SUF_TT}\":\"";
-    out += suf_tt;
-    out += "\",\"{#SUF_PN}\":\"";
-    out += suf_pn;
-    out += "\",\"{#SUF_PT}\":\"";
-    out += suf_pt;
     out += "\"}";
   }
   out += "]}";

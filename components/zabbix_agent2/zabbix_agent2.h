@@ -59,6 +59,8 @@ struct BoundEntity {
   EntityBase *base{nullptr};
   PollingComponent *poller{nullptr};
   std::string name;
+  std::string description;
+  bool has_description{false};
   uint32_t poll_interval_ms{0};
   bool send_on_change{false};
   bool send_on_update{false};
@@ -184,7 +186,8 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_SENSOR
   template<typename T, typename P = PollingComponent>
   void bind_sensor(const std::string &key, T *obj, bool send_on_change, bool send_on_update, int8_t decimals,
-                   const std::string &name, P *poller_candidate = nullptr) {
+                   const std::string &name, const std::string &description, bool has_description,
+                   P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -194,7 +197,7 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::SENSOR,
-                                           static_cast<sensor::Sensor *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           static_cast<sensor::Sensor *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, decimals, false, ""});
     if (send_on_update)
@@ -204,7 +207,8 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_BINARY_SENSOR
   template<typename T, typename P = PollingComponent>
   void bind_binary_sensor(const std::string &key, T *obj, bool send_on_change, bool send_on_update,
-                          const std::string &name, P *poller_candidate = nullptr) {
+                          const std::string &name, const std::string &description, bool has_description,
+                          P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -214,7 +218,7 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::BINARY_SENSOR,
-                                           static_cast<binary_sensor::BinarySensor *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           static_cast<binary_sensor::BinarySensor *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, -1, false, ""});
 #ifdef USE_BINARY_SENSOR_RAW_CALLBACK
@@ -228,7 +232,8 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_TEXT_SENSOR
   template<typename T, typename P = PollingComponent>
   void bind_text_sensor(const std::string &key, T *obj, bool send_on_change, bool send_on_update,
-                        const std::string &name, P *poller_candidate = nullptr) {
+                        const std::string &name, const std::string &description, bool has_description,
+                        P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -238,7 +243,7 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::TEXT_SENSOR,
-                                           static_cast<text_sensor::TextSensor *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           static_cast<text_sensor::TextSensor *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, -1, false, ""});
     if (send_on_update)
@@ -248,7 +253,8 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_SWITCH
   template<typename T, typename P = PollingComponent>
   void bind_switch(const std::string &key, T *obj, bool send_on_change, bool send_on_update,
-                   const std::string &name, P *poller_candidate = nullptr) {
+                   const std::string &name, const std::string &description, bool has_description,
+                   P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -258,7 +264,7 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::SWITCH,
-                                           static_cast<switch_::Switch *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           static_cast<switch_::Switch *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, -1, false, ""});
     if (send_on_update)
@@ -268,7 +274,8 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_NUMBER
   template<typename T, typename P = PollingComponent>
   void bind_number(const std::string &key, T *obj, bool send_on_change, bool send_on_update, int8_t decimals,
-                   const std::string &name, P *poller_candidate = nullptr) {
+                   const std::string &name, const std::string &description, bool has_description,
+                   P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -278,7 +285,7 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::NUMBER,
-                                           static_cast<number::Number *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           static_cast<number::Number *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, decimals, false, ""});
     if (send_on_update)
@@ -288,7 +295,8 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_SELECT
   template<typename T, typename P = PollingComponent>
   void bind_select(const std::string &key, T *obj, bool send_on_change, bool send_on_update,
-                   const std::string &name, P *poller_candidate = nullptr) {
+                   const std::string &name, const std::string &description, bool has_description,
+                   P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -298,7 +306,7 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::SELECT,
-                                           static_cast<select::Select *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           static_cast<select::Select *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, -1, false, ""});
     if (send_on_update)
