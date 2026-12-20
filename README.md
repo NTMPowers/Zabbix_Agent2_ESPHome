@@ -65,7 +65,7 @@ zabbix_agent2:
 | `heartbeat_frequency` | `60s` | Interval for `active check heartbeat` packets. `0` disables. |
 | `buffer_send` | `5s` | Maximum time active values are held before flushing. |
 | `buffer_size` | `1000` | Maximum buffered active values per cluster (2–65535). |
-| `key_prefix` | `""` | Optional item-key prefix for use with the generic discovery template: polled keys are unwrapped from `<prefix>[<key>,<category>]` and trapper values are sent with wrapped keys. Empty disables wrapping. |
+| `discovery` | `false` | Enable `agent.discovery` and `esp32[...]` item keys. Disabled preserves unwrapped item keys. |
 | `timeout` | `10s` | Connect, TLS handshake, and read/write timeout. |
 | `tls_connect` | `unencrypted` | Agent 2 `TLSConnect` for outgoing connections (active checks/sender): `unencrypted`, `psk`, or `cert`. |
 | `tls_accept` | `unencrypted` | Agent 2 `TLSAccept` for incoming passive connections: `unencrypted`, `psk`, or `cert`. |
@@ -96,14 +96,14 @@ Autoregistration uses `server_active` and requires an autoregistration action on
 
 ### Discovery
 
-The `agent.discovery` key returns discovery data for the entities listed in `zabbix_agent2.items`, including their names, units, and other metadata. The [generic discovery template](examples/templates/template_esp32_agent_discovery.yaml) uses this data to create numeric or text items, using active checks or trapper delivery according to each item's settings.
+The `agent.discovery` key returns discovery data for the entities listed in `zabbix_agent2.items`, including their names, units, and other metadata. The [example discovery template](examples/templates/template_esp32_agent_discovery.yaml) uses this data to create numeric or text items, using active checks or trapper delivery according to each item's settings.
 
-The template uses an active discovery check, so `server_active` must be configured. It expects `key_prefix: "esp32"` for the discovered item keys.
+The example template uses an active discovery check, so `server_active` must be configured. Set `discovery: true` to use its `esp32[...]` item keys. When disabled, existing unwrapped item keys are preserved.
 
 ```yaml
 zabbix_agent2:
   hostname: "my-esp32"
-  key_prefix: "esp32"
+  discovery: true
   server_active:
     - "192.168.1.10"
   items:

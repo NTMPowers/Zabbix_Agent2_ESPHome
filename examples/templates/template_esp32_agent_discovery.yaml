@@ -7,7 +7,7 @@ zabbix_export:
     - uuid: 25a8bc2d695449aea0421cc6ff7dbed4
       template: 'ESP32 by Zabbix agent discovery'
       name: 'ESP32 by Zabbix agent discovery'
-      description: 'Generic low-level discovery template for ESPHome ESP32 devices running the zabbix_agent2 component. A single agent.discovery rule returns the configured items with name, description, unit, device class and access metadata; overrides create only the matching trapper/poll numeric/text item per entity. Set key_prefix: "esp32" in the ESPHome YAML.'
+      description: 'Example low-level discovery template for ESPHome ESP32 devices running the zabbix_agent2 component. A single agent.discovery rule returns the configured items with name, description, unit, device class and access metadata; overrides create only the matching trapper/poll numeric/text item per entity. Enable discovery in the ESPHome YAML.'
       groups:
         - name: Templates
       discovery_rules:

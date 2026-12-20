@@ -38,7 +38,7 @@ CONF_REFRESH_ACTIVE_CHECKS = "refresh_active_checks"
 CONF_HEARTBEAT_FREQUENCY = "heartbeat_frequency"
 CONF_BUFFER_SEND = "buffer_send"
 CONF_BUFFER_SIZE = "buffer_size"
-CONF_KEY_PREFIX = "key_prefix"
+CONF_DISCOVERY = "discovery"
 
 CONF_TLS_CONNECT = "tls_connect"
 CONF_TLS_ACCEPT = "tls_accept"
@@ -152,15 +152,6 @@ def _validate_ipv4(value):
         return str(ipaddress.IPv4Address(value))
     except ipaddress.AddressValueError as err:
         raise cv.Invalid(f"expected an IPv4 address, got '{value}'") from err
-
-
-def _validate_key_prefix(value):
-    value = cv.string_strict(value).strip()
-    if len(value) > 64:
-        raise cv.Invalid("key_prefix must be at most 64 characters")
-    if any(c in value for c in '[]", \t'):
-        raise cv.Invalid("key_prefix must not contain brackets, quotes, commas or whitespace")
-    return value
 
 
 def _load_pem_or_inline(value, label):
@@ -329,7 +320,7 @@ CONFIG_SCHEMA = cv.All(
             ): cv.positive_time_period_seconds,
             cv.Optional(CONF_BUFFER_SEND, default="5s"): cv.positive_time_period_seconds,
             cv.Optional(CONF_BUFFER_SIZE, default=1000): cv.int_range(min=2, max=65535),
-            cv.Optional(CONF_KEY_PREFIX, default=""): _validate_key_prefix,
+            cv.Optional(CONF_DISCOVERY, default=False): cv.boolean,
             cv.Optional(CONF_TIMEOUT, default="10s"): cv.positive_time_period_seconds,
             cv.Optional(CONF_TLS_CONNECT, default="unencrypted"): cv.one_of(
                 "unencrypted", "psk", "cert", lower=True
@@ -446,8 +437,7 @@ async def to_code(config):
     )
     cg.add(var.set_buffer_send_ms(config[CONF_BUFFER_SEND].total_milliseconds))
     cg.add(var.set_buffer_size(config[CONF_BUFFER_SIZE]))
-    if config[CONF_KEY_PREFIX]:
-        cg.add(var.set_key_prefix(config[CONF_KEY_PREFIX]))
+    cg.add(var.set_discovery_enabled(config[CONF_DISCOVERY]))
     cg.add(var.set_timeout_ms(config[CONF_TIMEOUT].total_milliseconds))
 
     cg.add(var.set_tls_connect_mode(TLS_MODES[tls_connect_str]))

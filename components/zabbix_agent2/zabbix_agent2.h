@@ -154,7 +154,7 @@ class ZabbixAgent2Component : public Component {
   void set_heartbeat_frequency_ms(uint32_t ms) { this->heartbeat_frequency_ms_ = ms; }
   void set_buffer_send_ms(uint32_t ms) { this->buffer_send_ms_ = ms; }
   void set_buffer_size(size_t sz) { this->buffer_size_ = sz; }
-  void set_key_prefix(const std::string &prefix) { this->key_prefix_ = prefix; }
+  void set_discovery_enabled(bool enabled) { this->discovery_enabled_ = enabled; }
   void set_timeout_ms(uint32_t ms) { this->timeout_ms_ = ms; }
 
   void set_tls_connect_mode(TlsMode mode) { this->tls_.set_connect_mode(mode); }
@@ -376,7 +376,7 @@ class ZabbixAgent2Component : public Component {
   uint32_t buffer_send_ms_{5000};
   size_t buffer_size_{1000};
   size_t sender_queue_size_{32};
-  std::string key_prefix_;
+  bool discovery_enabled_{false};
   uint32_t timeout_ms_{10000};
 
   ZabbixTlsTransport tls_;

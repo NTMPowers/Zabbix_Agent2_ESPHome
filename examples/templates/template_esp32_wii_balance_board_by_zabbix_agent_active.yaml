@@ -32,7 +32,7 @@ zabbix_export:
           value_type: FLOAT
           units: kg
           allowed_hosts: '{HOST.IP}'
-          description: 'Weight measured by the Wii Balance Board in kg, including the per-board offset. Pushed by the agent via Zabbix sender (send_on_change) when a weighing completes.'
+          description: 'Weight measured by the Wii Balance Board in kg, including the per-board offset. Pushed by the agent via Zabbix sender (send_on_update) when a weighing completes.'
         - uuid: 38fedd24bad6443db48b57cfa777db70
           name: 'Wii Balance Board battery level'
           type: TRAP
@@ -40,7 +40,7 @@ zabbix_export:
           value_type: FLOAT
           units: '%'
           allowed_hosts: '{HOST.IP}'
-          description: 'Balance board battery level in percent. Pushed by the agent via Zabbix sender when published (once per connection).'
+          description: 'Balance board battery level in percent. Pushed by the agent via Zabbix sender when the value changes.'
         - uuid: f7f60d66ece44b14ae8a5260b944813d
           name: 'Wii Balance Board temperature'
           type: TRAP

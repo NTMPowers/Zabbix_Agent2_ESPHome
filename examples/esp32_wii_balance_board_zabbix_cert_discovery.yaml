@@ -168,7 +168,7 @@ text:
 
 zabbix_agent2:
   hostname: "wii-balance-board-cert-discovery"
-  key_prefix: "esp32"
+  discovery: true
 
   server_active:
     - "192.168.1.10"

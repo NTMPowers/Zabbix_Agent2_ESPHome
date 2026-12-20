@@ -120,7 +120,7 @@ binary_sensor:
 zabbix_agent2:
   hostname: "m5stick-env3"
   host_metadata: "esphome m5stick env3 discovery example"
-  key_prefix: "esp32"
+  discovery: true
 
   server_active:
     - "192.168.1.10"

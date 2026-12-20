@@ -66,9 +66,9 @@ static inline JsonObject json_add_object(JsonArray arr) {
 }
 
 std::string ZabbixAgent2Component::wrap_key_(const std::string &key) const {
-  if (this->key_prefix_.empty() || key.empty())
+  if (!this->discovery_enabled_ || key.empty())
     return key;
-  std::string open = this->key_prefix_ + "[";
+  std::string open = "esp32[";
   if (key.rfind(open, 0) == 0 && key.back() == ']')
     return key;
   // Category suffix keeps discovery prototype keys unique per
@@ -85,9 +85,9 @@ std::string ZabbixAgent2Component::wrap_key_(const std::string &key) const {
 }
 
 std::string ZabbixAgent2Component::unwrap_key_(const std::string &key) const {
-  if (this->key_prefix_.empty())
+  if (!this->discovery_enabled_)
     return key;
-  std::string open = this->key_prefix_ + "[";
+  std::string open = "esp32[";
   if (key.size() > open.size() + 1 && key.rfind(open, 0) == 0 && key.back() == ']') {
     std::string inner = key.substr(open.size(), key.size() - open.size() - 1);
     size_t comma = inner.rfind(',');
@@ -789,6 +789,10 @@ ZabbixAgent2Component::KeyEvalResult ZabbixAgent2Component::eval_key_(const std:
     return KeyEvalResult::OK;
   }
   if (key == "agent.discovery" || key.rfind("agent.discovery[", 0) == 0) {
+    if (!this->discovery_enabled_) {
+      out_error = "Discovery is disabled.";
+      return KeyEvalResult::UNSUPPORTED;
+    }
     out_value = build_discovery_json(this->entities_);
     return KeyEvalResult::OK;
   }
