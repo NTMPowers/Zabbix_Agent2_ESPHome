@@ -96,7 +96,7 @@ zabbix_agent2:
 
   tls_connect: psk
   tls_accept: psk
-  tls_psk_identity: "esp32-zabbix-psk"
+  tls_psk_identity: "zabbix"
   tls_psk_file: !secret zabbix_psk
 
   items:

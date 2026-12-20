@@ -28,8 +28,8 @@ Example templates for Zabbix 8.0 are in [examples/templates/](examples/templates
 - [`esp32_zabbix_psk.yaml`](examples/esp32_zabbix_psk.yaml) — PSK configuration (ESP-IDF).
 - [`esp32_zabbix_cert.yaml`](examples/esp32_zabbix_cert.yaml) — certificate configuration (ESP-IDF).
 - [`esp32_wii_balance_board_zabbix_cert.yaml`](examples/esp32_wii_balance_board_zabbix_cert.yaml) — Wii Balance Board with Zabbix agent 2, certificate TLS (Arduino).
-- [`esp32_wii_balance_board_zabbix_cert_discovery.yaml`](examples/esp32_wii_balance_board_zabbix_cert_discovery.yaml) — Wii Balance Board with certificate TLS and the generic discovery template. Uses the local `zabbix_agent2` component.
-- [`esp32_m5stick_env3_discovery.yaml`](examples/esp32_m5stick_env3_discovery.yaml) — M5StickC Plus with ENV III hat, PSK (ESP-IDF). Demonstrates `agent.discovery` low-level discovery with the generic discovery template.
+- [`esp32_wii_balance_board_zabbix_cert_discovery.yaml`](examples/esp32_wii_balance_board_zabbix_cert_discovery.yaml) — Wii Balance Board with Zabbix agent 2, certificate TLS and discovery (Arduino).
+- [`esp32_m5stick_env3_discovery.yaml`](examples/esp32_m5stick_env3_discovery.yaml) — M5StickC Plus with ENV III hat, PSK and discovery (ESP-IDF).
 
 The examples set `power_save_mode: none` for the WiFi connection. On weak signals, ESPHome's default light power save can delay packets enough to cause TLS handshake timeouts.
 

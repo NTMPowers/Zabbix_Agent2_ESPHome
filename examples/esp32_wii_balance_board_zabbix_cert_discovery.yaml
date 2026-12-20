@@ -1,8 +1,5 @@
 # Wii Balance Board (Arduino framework) with Zabbix agent discovery and certificate TLS.
 
-substitutions:
-  zabbix_component_path: ..\components
-
 esphome:
   name: wii-balance-board
   friendly_name: "Wii Balance Board"
@@ -52,9 +49,11 @@ external_components:
     refresh: always
 
   - source:
-      type: local
-      path: ${zabbix_component_path}
+      type: git
+      url: https://github.com/NTMPowers/Zabbix_Agent2_ESPHome
+      ref: main
     components: [zabbix_agent2]
+    refresh: always
 
 globals:
   - id: loading_offset
