@@ -2,7 +2,7 @@
 
 External ESPHome component implementing the Zabbix agent 2 protocol (version 8.0.0, variant 2) for ESP32: passive checks, active checks, sender (trapper) items, and TLS (`unencrypted`, PSK, or certificate) for outgoing and incoming connections.
 
-Built-in keys: `agent.ping`, `agent.version`, `agent.variant`, `agent.hostname`, `agent.hostmetadata`, `system.uptime`.
+Built-in keys: `agent.ping`, `agent.version`, `agent.variant`, `agent.hostname`, `agent.hostmetadata`, `agent.discovery`, `system.uptime`. `agent.discovery` returns a low-level discovery JSON document describing the configured items (key, item name, domain, unit, device class, state class, accuracy, poll interval, poll/trapper access, value type, description); the generic discovery template in `examples/templates/` uses it to create items automatically, with poll intervals taken from the ESPHome polling components. For that template, set `key_prefix: "esp32"` so item keys are wrapped as `esp32[<key>,<category>]` (Zabbix item prototypes require the discovery macro inside key brackets, and unique keys per category).
 
 ## Requirements
 
@@ -28,6 +28,8 @@ Example templates for Zabbix 8.0 are in [examples/templates/](examples/templates
 - [`esp32_zabbix_psk.yaml`](examples/esp32_zabbix_psk.yaml) — PSK configuration (ESP-IDF).
 - [`esp32_zabbix_cert.yaml`](examples/esp32_zabbix_cert.yaml) — certificate configuration (ESP-IDF).
 - [`esp32_wii_balance_board_zabbix_cert.yaml`](examples/esp32_wii_balance_board_zabbix_cert.yaml) — Wii Balance Board with Zabbix agent 2, certificate TLS (Arduino).
+- [`esp32_wii_balance_board_zabbix_cert_discovery.yaml`](examples/esp32_wii_balance_board_zabbix_cert_discovery.yaml) — Wii Balance Board with certificate TLS and the generic discovery template. Uses the local `zabbix_agent2` component.
+- [`esp32_m5stick_env3_discovery.yaml`](examples/esp32_m5stick_env3_discovery.yaml) — M5StickC Plus with ENV III hat, PSK (ESP-IDF). Demonstrates `agent.discovery` low-level discovery with the generic discovery template.
 
 The examples set `power_save_mode: none` for the WiFi connection. On weak signals, ESPHome's default light power save can delay packets enough to cause TLS handshake timeouts.
 
@@ -42,6 +44,7 @@ zabbix_agent2:
     - "192.168.1.10"
   items:
     - key: "esp32.temperature"
+      name: "Temperature"
       sensor: esp_internal_temp
 ```
 
@@ -62,6 +65,7 @@ zabbix_agent2:
 | `heartbeat_frequency` | `60s` | Interval for `active check heartbeat` packets. `0` disables. |
 | `buffer_send` | `5s` | Maximum time active values are held before flushing. |
 | `buffer_size` | `1000` | Maximum buffered active values per cluster (2–65535). |
+| `key_prefix` | `""` | Optional item-key prefix for use with the generic discovery template: polled keys are unwrapped from `<prefix>[<key>,<category>]` and trapper values are sent with wrapped keys. Empty disables wrapping. |
 | `timeout` | `10s` | Connect, TLS handshake, and read/write timeout. |
 | `tls_connect` | `unencrypted` | Agent 2 `TLSConnect` for outgoing connections (active checks/sender): `unencrypted`, `psk`, or `cert`. |
 | `tls_accept` | `unencrypted` | Agent 2 `TLSAccept` for incoming passive connections: `unencrypted`, `psk`, or `cert`. |
@@ -73,11 +77,11 @@ zabbix_agent2:
 | `tls_server_cert_issuer` | `""` | Optional RFC 4514 issuer DN the peer certificate must match. |
 | `tls_server_cert_subject` | `""` | Optional RFC 4514 subject DN the peer certificate must match. |
 
-For `server`, `server_active`, and `server_sender`, `host:port` accepts a single address, `;`-separated addresses for HA failover within a cluster, and `,`-separated addresses or a YAML list for independent clusters.
+For `server`, `server_active`, and `server_sender`, `host:port` accepts a single address, `;`-separated addresses for HA failover within a cluster, and `,`-separated addresses or a YAML list for independent clusters. Sender traffic supports up to 32 independent clusters.
 
 ### Items
 
-Each entry takes a `key` and one entity ID (`sensor`, `binary_sensor`, `text_sensor`, `switch`, `number`, or `select`), plus optional `send_on_change` and `send_on_update` (both default `false`), `accuracy_decimals` (0–6, sensor/number formatting), and `poller` (manual polling-component override).
+Each entry takes a `key` and one entity ID (`sensor`, `binary_sensor`, `text_sensor`, `switch`, `number`, or `select`), plus optional `name`, `send_on_change` and `send_on_update` (both default `false`), `accuracy_decimals` (0–6, sensor/number formatting), and `poller` (manual polling-component override). The item `name` controls the name returned by discovery and used by the discovery template; if omitted or empty, it defaults to the ESPHome entity name.
 
 The two send options are independent:
 
@@ -85,6 +89,10 @@ The two send options are independent:
 - `send_on_update: true` sends a trapper item on every publish, even when the value is unchanged. Use this for event-like measurements that can repeat the same value, such as successive weighings.
 
 Both can be enabled; `send_on_update` includes changes, so no duplicate sends occur. If neither is enabled, no trapper items are sent and bound polling sensors are refreshed on demand when Zabbix polls them. Background polling by ESPHome stays enabled when either send option is set on a polling sensor.
+
+Sender values are sent promptly and are not retried after a failed or rejected request. The in-memory handoff holds at most 32 events and discards values that have waited five seconds; drops and failed deliveries are logged. If a matching active-check destination reports this host as missing, its sender values are discarded until active checks succeed. Other hosts and destinations remain independent.
+
+Autoregistration uses `server_active` and requires an autoregistration action on the Zabbix server. `server` only permits passive checks, and `server_sender` alone does not register a host.
 
 ### Sender action
 
@@ -134,6 +142,10 @@ zabbix_agent2:
 openssl x509 -in zabbix_server.crt -noout -issuer -subject \
   -nameopt esc_2253,esc_ctrl,utf8,dump_nostr,dump_unknown,dump_der,sep_comma_plus,dn_rev,sname
 ```
+
+## Sender hardware test
+
+The sender regression test uses an ESP32 and Python 3.13 or later. Set Wi-Fi secrets for [the test configuration](tests/sender_policy_device.yaml), set `test_server` to the computer's IP address, and start [the mock server](tests/sender_policy_mock.py) with `--bind` set to that address. For the active-check test, set `active_server` to the same address with port `19051`; for sender-only testing, leave it empty and pass `--sender-only` to the mock. Start the mock before the device.
 
 ## Tested versions
 

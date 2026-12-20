@@ -51,6 +51,7 @@ static void log_mbedtls_err(const char *ctx, int err) {
 ZabbixTlsTransport::~ZabbixTlsTransport() {
   if (!this->initialized_)
     return;
+#ifdef MBEDTLS_SSL_TLS_C
   mbedtls_ssl_config_free(&this->client_conf_);
   if (this->server_enabled_) {
     mbedtls_ssl_config_free(&this->server_conf_);
@@ -61,6 +62,7 @@ ZabbixTlsTransport::~ZabbixTlsTransport() {
 #if MBEDTLS_VERSION_MAJOR < 4
   mbedtls_ctr_drbg_free(&this->ctr_drbg_);
   mbedtls_entropy_free(&this->entropy_);
+#endif
 #endif
   this->initialized_ = false;
 }
@@ -117,6 +119,10 @@ bool ZabbixTlsTransport::init(bool enable_server) {
     return true;
   }
 
+#ifndef MBEDTLS_SSL_TLS_C
+  ESP_LOGE(TAG, "TLS support is disabled in mbedTLS");
+  return false;
+#else
 #ifdef ZBX_HAVE_PSA_CRYPTO_INIT
   psa_status_t psa_ret = psa_crypto_init();
   if (psa_ret != PSA_SUCCESS) {
@@ -159,11 +165,13 @@ bool ZabbixTlsTransport::init(bool enable_server) {
 #if MBEDTLS_VERSION_MAJOR < 4
     mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &this->ctr_drbg_);
 #endif
+#if defined(MBEDTLS_SSL_SESSION_TICKETS) && defined(MBEDTLS_SSL_CLI_C)
     if (endpoint == MBEDTLS_SSL_IS_CLIENT) {
       // No session resumption: a ticket issued by one Zabbix trapper process
       // is rejected by another, aborting the handshake mid-flight.
       mbedtls_ssl_conf_session_tickets(&conf, MBEDTLS_SSL_SESSION_TICKETS_DISABLED);
     }
+#endif
     return true;
   };
 
@@ -173,6 +181,7 @@ bool ZabbixTlsTransport::init(bool enable_server) {
     return false;
 
   if (this->connect_mode_ == TlsMode::PSK || this->accept_mode_ == TlsMode::PSK) {
+#ifdef MBEDTLS_SSL_HANDSHAKE_WITH_PSK_ENABLED
     if (!parse_hex_psk_(this->psk_hex_, this->psk_bytes_)) {
       ESP_LOGE(TAG, "Invalid hex PSK");
       return false;
@@ -239,6 +248,10 @@ bool ZabbixTlsTransport::init(bool enable_server) {
       return false;
 #endif
     }
+#else
+    ESP_LOGE(TAG, "TLS-PSK support is disabled in mbedTLS");
+    return false;
+#endif
   }
   if (this->connect_mode_ == TlsMode::CERT || this->accept_mode_ == TlsMode::CERT) {
     ret = mbedtls_x509_crt_parse(&this->ca_cert_,
@@ -298,8 +311,10 @@ bool ZabbixTlsTransport::init(bool enable_server) {
 
   this->initialized_ = true;
   return true;
+#endif
 }
 
+#if defined(MBEDTLS_SSL_HANDSHAKE_WITH_PSK_ENABLED) && defined(MBEDTLS_SSL_SRV_C)
 int ZabbixTlsTransport::psk_server_cb_(void *p_ctx, mbedtls_ssl_context *ssl,
                                        const unsigned char *psk_identity,
                                        size_t psk_identity_len) {
@@ -315,6 +330,7 @@ int ZabbixTlsTransport::psk_server_cb_(void *p_ctx, mbedtls_ssl_context *ssl,
   }
   return mbedtls_ssl_set_hs_psk(ssl, self->psk_bytes_.data(), self->psk_bytes_.size());
 }
+#endif
 
 std::string ZabbixTlsTransport::format_rfc4514_dn_(const mbedtls_x509_name *dn) {
   std::vector<const mbedtls_x509_name *> nodes;
@@ -492,6 +508,7 @@ bool ZabbixTlsTransport::connect_client(int fd, const std::string &hostname, uin
   if (!conn.use_tls)
     return true;
 
+#ifdef MBEDTLS_SSL_TLS_C
   std::lock_guard<std::mutex> handshake_lock(this->handshake_mutex_);
   mbedtls_ssl_init(&conn.ssl);
   int ret = mbedtls_ssl_setup(&conn.ssl, &this->client_conf_);
@@ -526,6 +543,10 @@ bool ZabbixTlsTransport::connect_client(int fd, const std::string &hostname, uin
     }
   }
   return true;
+#else
+  ESP_LOGE(TAG, "TLS support is disabled in mbedTLS");
+  return false;
+#endif
 }
 
 bool ZabbixTlsTransport::accept_server(int fd, uint32_t timeout_ms, TlsConnection &conn) {
@@ -536,6 +557,7 @@ bool ZabbixTlsTransport::accept_server(int fd, uint32_t timeout_ms, TlsConnectio
   if (!conn.use_tls)
     return true;
 
+#ifdef MBEDTLS_SSL_TLS_C
   std::lock_guard<std::mutex> handshake_lock(this->handshake_mutex_);
   mbedtls_ssl_init(&conn.ssl);
   int ret = mbedtls_ssl_setup(&conn.ssl, &this->server_conf_);
@@ -561,6 +583,10 @@ bool ZabbixTlsTransport::accept_server(int fd, uint32_t timeout_ms, TlsConnectio
     }
   }
   return true;
+#else
+  ESP_LOGE(TAG, "TLS support is disabled in mbedTLS");
+  return false;
+#endif
 }
 
 bool ZabbixTlsTransport::write_all(TlsConnection &conn, const uint8_t *data, size_t len,
@@ -570,6 +596,7 @@ bool ZabbixTlsTransport::write_all(TlsConnection &conn, const uint8_t *data, siz
 
   while (offset < len) {
     if (conn.use_tls) {
+#ifdef MBEDTLS_SSL_TLS_C
       int ret = mbedtls_ssl_write(&conn.ssl, data + offset, len - offset);
       if (ret > 0) {
         offset += static_cast<size_t>(ret);
@@ -580,6 +607,10 @@ bool ZabbixTlsTransport::write_all(TlsConnection &conn, const uint8_t *data, siz
         log_mbedtls_err("mbedtls_ssl_write", ret);
         return false;
       }
+#else
+      ESP_LOGE(TAG, "TLS support is disabled in mbedTLS");
+      return false;
+#endif
     } else {
       int64_t rem_us = conn.deadline_us - esp_timer_get_time();
       if (rem_us <= 0)
@@ -612,6 +643,7 @@ bool ZabbixTlsTransport::read_exact(TlsConnection &conn, uint8_t *buf, size_t le
 
   while (offset < len) {
     if (conn.use_tls) {
+#ifdef MBEDTLS_SSL_TLS_C
       int ret = mbedtls_ssl_read(&conn.ssl, buf + offset, len - offset);
       if (ret > 0) {
         offset += static_cast<size_t>(ret);
@@ -624,6 +656,10 @@ bool ZabbixTlsTransport::read_exact(TlsConnection &conn, uint8_t *buf, size_t le
         log_mbedtls_err("mbedtls_ssl_read", ret);
         return false;
       }
+#else
+      ESP_LOGE(TAG, "TLS support is disabled in mbedTLS");
+      return false;
+#endif
     } else {
       int64_t rem_us = conn.deadline_us - esp_timer_get_time();
       if (rem_us <= 0)
@@ -653,9 +689,11 @@ bool ZabbixTlsTransport::read_exact(TlsConnection &conn, uint8_t *buf, size_t le
 
 void ZabbixTlsTransport::close_connection(TlsConnection &conn) {
   if (conn.use_tls) {
+#ifdef MBEDTLS_SSL_TLS_C
     conn.deadline_us = esp_timer_get_time() + 500000LL;
     mbedtls_ssl_close_notify(&conn.ssl);
     mbedtls_ssl_free(&conn.ssl);
+#endif
     conn.use_tls = false;
   }
   if (conn.fd >= 0) {

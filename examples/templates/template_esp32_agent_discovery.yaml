@@ -1,0 +1,121 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: d8ea9544427044e297b6394f5e43f8ba
+      name: Templates
+  templates:
+    - uuid: 25a8bc2d695449aea0421cc6ff7dbed4
+      template: 'ESP32 by Zabbix agent discovery'
+      name: 'ESP32 by Zabbix agent discovery'
+      description: 'Generic low-level discovery template for ESPHome ESP32 devices running the zabbix_agent2 component. A single agent.discovery rule returns the configured items with name, description, unit, device class and access metadata; overrides create only the matching trapper/poll numeric/text item per entity. Set key_prefix: "esp32" in the ESPHome YAML.'
+      groups:
+        - name: Templates
+      discovery_rules:
+        - uuid: 31b018c76dff434fa417c16ae23a22d2
+          name: 'ESPHome item discovery'
+          key: agent.discovery
+          type: ZABBIX_ACTIVE
+          delay: 1h
+          lifetime: 30d
+          lifetime_type: DELETE_AFTER
+          description: 'Discovers the items configured in the ESPHome zabbix_agent2 component. Discovery only changes when the firmware is reflashed.'
+          item_prototypes:
+            - uuid: f61b10c47b8d4419ba791794962390e2
+              name: '{#NAME}{#SUF_TN}'
+              type: TRAP
+              key: 'esp32[{#KEY},tn]'
+              value_type: FLOAT
+              units: '{#UNIT}'
+              allowed_hosts: '{HOST.IP}'
+              description: '{#DESCRIPTION}'
+            - uuid: 411b6caa0382418fa37f9548038802e7
+              name: '{#NAME}{#SUF_TT}'
+              type: TRAP
+              key: 'esp32[{#KEY},tt]'
+              value_type: TEXT
+              allowed_hosts: '{HOST.IP}'
+              description: '{#DESCRIPTION}'
+            - uuid: 51eb6e0ff6af43b694c22f432dbcd610
+              name: '{#NAME}{#SUF_PN}'
+              type: ZABBIX_ACTIVE
+              key: 'esp32[{#KEY},pn]'
+              delay: '{#DELAY}'
+              value_type: FLOAT
+              units: '{#UNIT}'
+              description: '{#DESCRIPTION}'
+            - uuid: 51eb6e0ff6af43b694c22f432dbcd611
+              name: '{#NAME}{#SUF_PT}'
+              type: ZABBIX_ACTIVE
+              key: 'esp32[{#KEY},pt]'
+              delay: '{#DELAY}'
+              value_type: TEXT
+              description: '{#DESCRIPTION}'
+          overrides:
+            - name: 'Trapper numeric only'
+              step: '1'
+              stop: STOP
+              filter:
+                evaltype: AND
+                conditions:
+                  - macro: '{#ACCESS}'
+                    value: '^trapper$'
+                    operator: MATCHES_REGEX
+                  - macro: '{#VALUETYPE}'
+                    value: '^numeric$'
+                    operator: MATCHES_REGEX
+              operations:
+                - operationobject: ITEM_PROTOTYPE
+                  operator: REGEXP
+                  value: ' \[(tt|pn|pt)\]$'
+                  discover: NO_DISCOVER
+            - name: 'Trapper text only'
+              step: '2'
+              stop: STOP
+              filter:
+                evaltype: AND
+                conditions:
+                  - macro: '{#ACCESS}'
+                    value: '^trapper$'
+                    operator: MATCHES_REGEX
+                  - macro: '{#VALUETYPE}'
+                    value: '^text$'
+                    operator: MATCHES_REGEX
+              operations:
+                - operationobject: ITEM_PROTOTYPE
+                  operator: REGEXP
+                  value: ' \[(tn|pn|pt)\]$'
+                  discover: NO_DISCOVER
+            - name: 'Poll numeric only'
+              step: '3'
+              stop: STOP
+              filter:
+                evaltype: AND
+                conditions:
+                  - macro: '{#ACCESS}'
+                    value: '^poll$'
+                    operator: MATCHES_REGEX
+                  - macro: '{#VALUETYPE}'
+                    value: '^numeric$'
+                    operator: MATCHES_REGEX
+              operations:
+                - operationobject: ITEM_PROTOTYPE
+                  operator: REGEXP
+                  value: ' \[(tn|tt|pt)\]$'
+                  discover: NO_DISCOVER
+            - name: 'Poll text only'
+              step: '4'
+              stop: STOP
+              filter:
+                evaltype: AND
+                conditions:
+                  - macro: '{#ACCESS}'
+                    value: '^poll$'
+                    operator: MATCHES_REGEX
+                  - macro: '{#VALUETYPE}'
+                    value: '^text$'
+                    operator: MATCHES_REGEX
+              operations:
+                - operationobject: ITEM_PROTOTYPE
+                  operator: REGEXP
+                  value: ' \[(tn|tt|pn)\]$'
+                  discover: NO_DISCOVER

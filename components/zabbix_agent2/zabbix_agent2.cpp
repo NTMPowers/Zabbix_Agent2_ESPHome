@@ -4,9 +4,11 @@
 
 #include "esphome/components/json/json_util.h"
 #include "esphome/components/network/util.h"
+#include "esphome/core/entity_base.h"
 #include "esphome/core/log.h"
 
 #include <algorithm>
+#include <array>
 #include <arpa/inet.h>
 #include <cctype>
 #include <cerrno>
@@ -15,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <span>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <netdb.h>
@@ -34,10 +37,16 @@ namespace esphome::zabbix_agent2 {
 
 static const char *const TAG = "zabbix_agent2";
 static constexpr size_t MAX_ZBX_PACKET_SIZE = 262144;
+static constexpr int64_t SENDER_MAX_AGE_MS = 5000;
 
 struct PassiveTaskCtx {
   ZabbixAgent2Component *self;
   int fd;
+};
+
+struct SenderTaskCtx {
+  ZabbixAgent2Component *self;
+  size_t cluster_index;
 };
 
 static inline JsonArray json_create_array(JsonObject obj, const char *name) {
@@ -54,6 +63,42 @@ static inline JsonObject json_add_object(JsonArray arr) {
 #else
   return arr.createNestedObject();
 #endif
+}
+
+std::string ZabbixAgent2Component::wrap_key_(const std::string &key) const {
+  if (this->key_prefix_.empty() || key.empty())
+    return key;
+  std::string open = this->key_prefix_ + "[";
+  if (key.rfind(open, 0) == 0 && key.back() == ']')
+    return key;
+  // Category suffix keeps discovery prototype keys unique per
+  // access/value-type category: tn=trapper numeric, tt=trapper text.
+  const char *suffix = "tn";
+  for (const auto &ent : this->entities_) {
+    if (ent.key == key) {
+      if (ent.domain == EntityDomain::TEXT_SENSOR || ent.domain == EntityDomain::SELECT)
+        suffix = "tt";
+      break;
+    }
+  }
+  return open + key + "," + suffix + "]";
+}
+
+std::string ZabbixAgent2Component::unwrap_key_(const std::string &key) const {
+  if (this->key_prefix_.empty())
+    return key;
+  std::string open = this->key_prefix_ + "[";
+  if (key.size() > open.size() + 1 && key.rfind(open, 0) == 0 && key.back() == ']') {
+    std::string inner = key.substr(open.size(), key.size() - open.size() - 1);
+    size_t comma = inner.rfind(',');
+    if (comma != std::string::npos) {
+      std::string suffix = inner.substr(comma + 1);
+      if (suffix == "tn" || suffix == "tt" || suffix == "pn" || suffix == "pt")
+        inner = inner.substr(0, comma);
+    }
+    return inner;
+  }
+  return key;
 }
 
 int64_t ZabbixAgent2Component::now_ms_() {
@@ -217,8 +262,24 @@ void ZabbixAgent2Component::setup() {
   this->refresh_done_sem_ = xSemaphoreCreateBinary();
   this->sender_mutex_ = xSemaphoreCreateMutex();
   this->passive_slots_ = xSemaphoreCreateCounting(4, 4);
-  this->sender_next_retry_ms_.assign(this->sender_clusters_.size(), 0);
-  this->sender_backoff_ms_.assign(this->sender_clusters_.size(), 5000);
+  if (this->sender_clusters_.size() > 32)
+    ESP_LOGW(TAG, "Only the first 32 Zabbix sender destinations can be used");
+  this->sender_task_running_.assign(this->sender_clusters_.size(), false);
+  this->sender_active_cluster_index_.assign(this->sender_clusters_.size(), -1);
+  for (size_t sender = 0; sender < this->sender_clusters_.size(); ++sender) {
+    const auto &sender_nodes = this->sender_clusters_[sender].nodes;
+    for (size_t active = 0; active < this->clusters_.size(); ++active) {
+      const auto &active_nodes = this->clusters_[active].nodes;
+      if (sender_nodes.size() == active_nodes.size() &&
+          std::equal(sender_nodes.begin(), sender_nodes.end(), active_nodes.begin(),
+                     [](const ServerEndpoint &a, const ServerEndpoint &b) {
+                       return a.host == b.host && a.port == b.port;
+                     })) {
+        this->sender_active_cluster_index_[sender] = static_cast<int>(active);
+        break;
+      }
+    }
+  }
 
   if (!this->server_cert_issuer_.empty() || !this->server_cert_subject_.empty()) {
     this->tls_.set_server_cert_constraints(this->server_cert_issuer_, this->server_cert_subject_);
@@ -417,8 +478,9 @@ void ZabbixAgent2Component::refresh_pollers_for_keys_(const std::vector<std::str
   if (this->snapshot_mutex_ != nullptr &&
       xSemaphoreTake(this->snapshot_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
     for (const auto &k : keys) {
+      const std::string lookup_key = this->unwrap_key_(k);
       for (const auto &snap : this->snapshots_) {
-        if (snap.key == k && snap.poller != nullptr) {
+        if (snap.key == lookup_key && snap.poller != nullptr) {
           if (std::find(pollers.begin(), pollers.end(), snap.poller) == pollers.end()) {
             pollers.push_back(snap.poller);
           }
@@ -443,7 +505,7 @@ void ZabbixAgent2Component::refresh_pollers_for_keys_(const std::vector<std::str
 
 void ZabbixAgent2Component::send_trapper(const std::string &host, const std::string &key,
                                          const std::string &value) {
-  if (this->sender_clusters_.empty() || this->sender_mutex_ == nullptr) {
+  if (this->sender_clusters_.empty()) {
     if (!this->sender_no_dest_warned_) {
       this->sender_no_dest_warned_ = true;
       ESP_LOGW(TAG,
@@ -453,14 +515,24 @@ void ZabbixAgent2Component::send_trapper(const std::string &host, const std::str
     return;
   }
 
+  if (this->sender_mutex_ == nullptr) {
+    ESP_LOGW(TAG, "Zabbix sender unavailable; dropping value");
+    return;
+  }
+  if (!network::is_connected()) {
+    ESP_LOGW(TAG, "Network disconnected; dropping Zabbix sender value");
+    return;
+  }
+
   uint32_t all_mask =
       (this->sender_clusters_.size() >= 32) ? 0xFFFFFFFFU : ((1U << this->sender_clusters_.size()) - 1U);
 
   SenderQueueItem item;
   item.host = host.empty() ? this->hostname_ : host;
-  item.key = key;
+  item.key = this->wrap_key_(key);
   item.value = value;
   capture_timestamp_if_synced_(item.clock, item.ns);
+  item.queued_ms = now_ms_();
   item.pending_cluster_mask = all_mask;
 
   if (xSemaphoreTake(this->sender_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
@@ -469,11 +541,224 @@ void ZabbixAgent2Component::send_trapper(const std::string &host, const std::str
       this->sender_queue_.pop_front();
     }
     this->sender_queue_.push_back(std::move(item));
-    for (size_t i = 0; i < this->sender_next_retry_ms_.size(); ++i) {
-      this->sender_next_retry_ms_[i] = 0;
+    for (size_t i = 0; i < this->sender_clusters_.size() && i < 32; ++i) {
+      if (this->sender_task_running_[i])
+        continue;
+      auto *ctx = new (std::nothrow) SenderTaskCtx{this, i};
+      if (ctx != nullptr &&
+          xTaskCreatePinnedToCore(&ZabbixAgent2Component::sender_task_trampoline_,
+                                  "zbx_sender", 10240, ctx, 3, nullptr,
+                                  tskNO_AFFINITY) == pdPASS) {
+        this->sender_task_running_[i] = true;
+      } else {
+        delete ctx;
+        const uint32_t bit = 1U << i;
+        for (auto &queued : this->sender_queue_)
+          queued.pending_cluster_mask &= ~bit;
+        ESP_LOGW(TAG, "Failed to start Zabbix sender task for cluster %zu; dropping values", i);
+      }
     }
+    this->sender_queue_.erase(
+        std::remove_if(this->sender_queue_.begin(), this->sender_queue_.end(),
+                       [](const SenderQueueItem &queued) { return queued.pending_cluster_mask == 0U; }),
+        this->sender_queue_.end());
     xSemaphoreGive(this->sender_mutex_);
+  } else {
+    ESP_LOGW(TAG, "Zabbix sender busy; dropping value");
   }
+}
+
+static std::string json_escape_string(const std::string &in) {
+  std::string out;
+  out.reserve(in.size() + 2);
+  for (unsigned char c : in) {
+    switch (c) {
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\b':
+        out += "\\b";
+        break;
+      case '\f':
+        out += "\\f";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+          out += buf;
+        } else {
+          out += static_cast<char>(c);
+        }
+    }
+  }
+  return out;
+}
+
+static std::string build_discovery_json(const std::vector<BoundEntity> &entities) {
+  std::string out = "{\"data\":[";
+  bool first = true;
+  std::vector<std::string> seen;
+  for (const auto &ent : entities) {
+    if (ent.key.empty())
+      continue;
+    if (std::find(seen.begin(), seen.end(), ent.key) != seen.end())
+      continue;
+    seen.push_back(ent.key);
+
+    std::string name = ent.name;
+    std::string unit;
+    std::string device_class;
+    if (ent.base != nullptr) {
+      auto *base = ent.base;
+      if (name.empty()) {
+        char namebuf[ENTITY_NAME_BUF_SIZE];
+        size_t name_length = base->write_name_to(namebuf, sizeof(namebuf));
+        name.assign(namebuf, std::min(name_length, sizeof(namebuf) - 1));
+      }
+      char unitbuf[48];
+      size_t unit_copied = base->get_unit_of_measurement_ref().copy(unitbuf, sizeof(unitbuf) - 1);
+      const char *unit_end =
+          static_cast<const char *>(std::memchr(unitbuf, '\0', unit_copied));
+      unit.assign(unitbuf, unit_end != nullptr ? static_cast<size_t>(unit_end - unitbuf) : unit_copied);
+      std::array<char, MAX_DEVICE_CLASS_LENGTH> dcbuf{};
+      const char *dc = base->get_device_class_to(dcbuf);
+      if (dc != nullptr)
+        device_class = dc;
+    }
+
+    const char *entity_name = "";
+    const char *value_type = "numeric";
+    std::string accuracy;
+    std::string state_class;
+    switch (ent.domain) {
+      case EntityDomain::SENSOR:
+        entity_name = "sensor";
+#ifdef USE_SENSOR
+        if (ent.ptr != nullptr) {
+          auto *s = static_cast<sensor::Sensor *>(ent.ptr);
+          int decimals = (ent.accuracy_decimals >= 0)
+                             ? ent.accuracy_decimals
+                             : static_cast<int>(s->get_accuracy_decimals());
+          if (decimals < 0)
+            decimals = 0;
+          if (decimals > 6)
+            decimals = 6;
+          accuracy = std::to_string(decimals);
+          switch (s->get_state_class()) {
+            case sensor::STATE_CLASS_MEASUREMENT:
+              state_class = "measurement";
+              break;
+            case sensor::STATE_CLASS_TOTAL_INCREASING:
+              state_class = "total_increasing";
+              break;
+            case sensor::STATE_CLASS_TOTAL:
+              state_class = "total";
+              break;
+            case sensor::STATE_CLASS_MEASUREMENT_ANGLE:
+              state_class = "measurement_angle";
+              break;
+            default:
+              state_class = "none";
+              break;
+          }
+        }
+#endif
+        break;
+      case EntityDomain::BINARY_SENSOR:
+        entity_name = "binary_sensor";
+        break;
+      case EntityDomain::TEXT_SENSOR:
+        entity_name = "text_sensor";
+        value_type = "text";
+        break;
+      case EntityDomain::SWITCH:
+        entity_name = "switch";
+        break;
+      case EntityDomain::NUMBER:
+        entity_name = "number";
+        if (ent.accuracy_decimals >= 0)
+          accuracy = std::to_string(static_cast<int>(ent.accuracy_decimals));
+        break;
+      case EntityDomain::SELECT:
+        entity_name = "select";
+        value_type = "text";
+        break;
+    }
+    const bool is_trapper = ent.send_on_change || ent.send_on_update;
+    const bool is_text = std::string(value_type) == "text";
+    const char *access = is_trapper ? "trapper" : "poll";
+    std::string delay_str = "1m";
+    if (ent.poll_interval_ms > 0 && ent.poll_interval_ms != SCHEDULER_DONT_RUN)
+      delay_str = std::to_string(std::max<uint32_t>(ent.poll_interval_ms / 1000, 1)) + "s";
+    std::string description = name.empty() ? entity_name : name;
+    description += " (";
+    description += entity_name;
+    if (!unit.empty())
+      description += ", unit: " + unit;
+    if (!device_class.empty())
+      description += ", device class: " + device_class;
+    if (!state_class.empty())
+      description += ", state class: " + state_class;
+    if (!accuracy.empty())
+      description += ", accuracy: " + accuracy;
+    description += ")";
+    // Empty for the matching category (clean item names), "[xx]" otherwise,
+    // so discovery overrides can tell the four prototypes apart by name.
+    const char *suf_tn = (is_trapper && !is_text) ? "" : " [tn]";
+    const char *suf_tt = (is_trapper && is_text) ? "" : " [tt]";
+    const char *suf_pn = (!is_trapper && !is_text) ? "" : " [pn]";
+    const char *suf_pt = (!is_trapper && is_text) ? "" : " [pt]";
+
+    if (!first)
+      out += ',';
+    first = false;
+    out += "{\"{#KEY}\":\"";
+    out += json_escape_string(ent.key);
+    out += "\",\"{#NAME}\":\"";
+    out += json_escape_string(name);
+    out += "\",\"{#ENTITY}\":\"";
+    out += entity_name;
+    out += "\",\"{#UNIT}\":\"";
+    out += json_escape_string(unit);
+    out += "\",\"{#DEVICE_CLASS}\":\"";
+    out += json_escape_string(device_class);
+    out += "\",\"{#ACCESS}\":\"";
+    out += access;
+    out += "\",\"{#VALUETYPE}\":\"";
+    out += value_type;
+    out += "\",\"{#ACCURACY}\":\"";
+    out += accuracy;
+    out += "\",\"{#DELAY}\":\"";
+    out += delay_str;
+    out += "\",\"{#STATECLASS}\":\"";
+    out += json_escape_string(state_class);
+    out += "\",\"{#DESCRIPTION}\":\"";
+    out += json_escape_string(description);
+    out += "\",\"{#SUF_TN}\":\"";
+    out += suf_tn;
+    out += "\",\"{#SUF_TT}\":\"";
+    out += suf_tt;
+    out += "\",\"{#SUF_PN}\":\"";
+    out += suf_pn;
+    out += "\",\"{#SUF_PT}\":\"";
+    out += suf_pt;
+    out += "\"}";
+  }
+  out += "]}";
+  return out;
 }
 
 ZabbixAgent2Component::KeyEvalResult ZabbixAgent2Component::eval_key_(const std::string &key,
@@ -503,11 +788,16 @@ ZabbixAgent2Component::KeyEvalResult ZabbixAgent2Component::eval_key_(const std:
     out_value = std::to_string(esp_timer_get_time() / 1000000);
     return KeyEvalResult::OK;
   }
+  if (key == "agent.discovery" || key.rfind("agent.discovery[", 0) == 0) {
+    out_value = build_discovery_json(this->entities_);
+    return KeyEvalResult::OK;
+  }
 
   if (this->snapshot_mutex_ != nullptr &&
       xSemaphoreTake(this->snapshot_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+    const std::string lookup_key = this->unwrap_key_(key);
     for (const auto &snap : this->snapshots_) {
-      if (snap.key == key) {
+      if (snap.key == lookup_key) {
         bool ok = snap.has_state;
         if (ok)
           out_value = snap.value;
@@ -590,7 +880,6 @@ void ZabbixAgent2Component::network_task_loop_() {
 
     int64_t now_ms = now_ms_();
     this->process_active_clusters_(now_ms);
-    this->process_sender_queue_(now_ms);
   }
 }
 
@@ -826,7 +1115,8 @@ int ZabbixAgent2Component::connect_tcp_(const std::string &host, uint16_t port,
   return fd;
 }
 
-bool ZabbixAgent2Component::write_zbx_packet_(TlsConnection &conn, const std::string &json_payload) {
+bool ZabbixAgent2Component::write_zbx_packet_(TlsConnection &conn, const std::string &json_payload,
+                                              int64_t deadline_ms) {
   uint32_t len = static_cast<uint32_t>(json_payload.size());
   uint8_t header[13];
   header[0] = 'Z';
@@ -843,11 +1133,21 @@ bool ZabbixAgent2Component::write_zbx_packet_(TlsConnection &conn, const std::st
   header[11] = 0;
   header[12] = 0;
 
-  if (!this->tls_.write_all(conn, header, sizeof(header), this->timeout_ms_))
+  auto remaining_ms = [&]() -> uint32_t {
+    if (deadline_ms == 0)
+      return this->timeout_ms_;
+    int64_t remaining = deadline_ms - now_ms_();
+    return remaining > 0 ? static_cast<uint32_t>(std::min<int64_t>(remaining, this->timeout_ms_)) : 0;
+  };
+  uint32_t timeout = remaining_ms();
+  if (timeout == 0 || !this->tls_.write_all(conn, header, sizeof(header), timeout))
+    return false;
+  timeout = remaining_ms();
+  if (timeout == 0)
     return false;
   if (len > 0 && !this->tls_.write_all(
                      conn, reinterpret_cast<const uint8_t *>(json_payload.data()), len,
-                     this->timeout_ms_)) {
+                     timeout)) {
     return false;
   }
   return true;
@@ -903,18 +1203,41 @@ bool ZabbixAgent2Component::read_zbx_packet_(TlsConnection &conn, std::string &j
 bool ZabbixAgent2Component::send_zbx_request_(const ServerEndpoint &ep,
                                               const std::string &json_payload,
                                               std::string &json_response,
-                                              bool expect_response) {
-  int fd = this->connect_tcp_(ep.host, ep.port, this->timeout_ms_);
+                                              bool expect_response, int64_t deadline_ms,
+                                              bool *write_started) {
+  auto remaining_ms = [&]() -> uint32_t {
+    if (deadline_ms == 0)
+      return this->timeout_ms_;
+    int64_t remaining = deadline_ms - now_ms_();
+    return remaining > 0 ? static_cast<uint32_t>(std::min<int64_t>(remaining, this->timeout_ms_)) : 0;
+  };
+  if (write_started != nullptr)
+    *write_started = false;
+  uint32_t timeout = remaining_ms();
+  if (timeout == 0)
+    return false;
+  int fd = this->connect_tcp_(ep.host, ep.port, timeout);
   if (fd < 0)
     return false;
 
   TlsConnection conn;
-  if (!this->tls_.connect_client(fd, ep.host, this->timeout_ms_, conn)) {
+  timeout = remaining_ms();
+  if (timeout == 0) {
+    ::close(fd);
+    return false;
+  }
+  if (!this->tls_.connect_client(fd, ep.host, timeout, conn)) {
     this->tls_.close_connection(conn);
     return false;
   }
 
-  bool ok = this->write_zbx_packet_(conn, json_payload);
+  if (remaining_ms() == 0) {
+    this->tls_.close_connection(conn);
+    return false;
+  }
+  if (write_started != nullptr)
+    *write_started = true;
+  bool ok = this->write_zbx_packet_(conn, json_payload, deadline_ms);
   if (ok && expect_response)
     ok = this->read_zbx_packet_(conn, json_response);
   this->tls_.close_connection(conn);
@@ -924,15 +1247,23 @@ bool ZabbixAgent2Component::send_zbx_request_(const ServerEndpoint &ep,
 bool ZabbixAgent2Component::send_to_cluster_(ActiveServerCluster &cluster,
                                              const std::string &json_payload,
                                              std::string &json_response,
-                                             bool expect_response) {
+                                             bool expect_response, int64_t deadline_ms) {
   if (cluster.nodes.empty())
     return false;
 
   size_t count = cluster.nodes.size();
   for (size_t attempt = 0; attempt < count; ++attempt) {
     size_t idx = (cluster.active_node_idx + attempt) % count;
+    int64_t attempt_deadline = deadline_ms;
+    if (deadline_ms != 0 && attempt + 1 < count) {
+      int64_t now = now_ms_();
+      if (now >= deadline_ms)
+        return false;
+      attempt_deadline = now + std::max<int64_t>(1, (deadline_ms - now) / (count - attempt));
+    }
+    bool write_started = false;
     if (this->send_zbx_request_(cluster.nodes[idx], json_payload, json_response,
-                                expect_response)) {
+                                expect_response, attempt_deadline, &write_started)) {
       if (attempt > 0) {
         ESP_LOGI(TAG, "Cluster failover switched to %s:%u", cluster.nodes[idx].host.c_str(),
                  cluster.nodes[idx].port);
@@ -969,7 +1300,7 @@ bool ZabbixAgent2Component::send_to_cluster_(ActiveServerCluster &cluster,
           }
           std::string retry_response;
           if (this->send_zbx_request_(cluster.nodes[cluster.active_node_idx], json_payload,
-                                      retry_response, expect_response)) {
+                                      retry_response, expect_response, deadline_ms)) {
             json_response = retry_response;
             return true;
           }
@@ -978,6 +1309,8 @@ bool ZabbixAgent2Component::send_to_cluster_(ActiveServerCluster &cluster,
       }
       return true;
     }
+    if (deadline_ms != 0 && write_started)
+      return false;
   }
   return false;
 }
@@ -1156,6 +1489,12 @@ void ZabbixAgent2Component::refresh_active_checks_(ActiveServerCluster &cluster,
 
   if (!ok) {
     if (info.find("not found") != std::string::npos) {
+      if (info.find("host [" + this->hostname_ + "] not found") != std::string::npos &&
+          this->sender_mutex_ != nullptr &&
+          xSemaphoreTake(this->sender_mutex_, portMAX_DELAY) == pdTRUE) {
+        cluster.host_missing = true;
+        xSemaphoreGive(this->sender_mutex_);
+      }
       ESP_LOGW(TAG, "Host [%s] not found on server; clearing active checks and re-registering",
                this->hostname_.c_str());
     } else {
@@ -1174,6 +1513,11 @@ void ZabbixAgent2Component::refresh_active_checks_(ActiveServerCluster &cluster,
       cluster.upload_enabled = false;
       schedule_retry();
       return;
+    }
+    if (this->sender_mutex_ != nullptr &&
+        xSemaphoreTake(this->sender_mutex_, portMAX_DELAY) == pdTRUE) {
+      cluster.host_missing = false;
+      xSemaphoreGive(this->sender_mutex_);
     }
     cluster.refresh_retry_ms = 0;
     cluster.upload_enabled = upload != "disabled";
@@ -1208,7 +1552,19 @@ void ZabbixAgent2Component::flush_active_buffer_(ActiveServerCluster &cluster, i
     cluster.next_retry_flush_ms = now_ms + delay;
     return delay;
   };
-  size_t batch_count = std::min(cluster.buffer.size(), static_cast<size_t>(25));
+  // Stay below ESPHome's 5120-byte JSON serialization cap: large values
+  // (e.g. agent.discovery payloads) count double once escaped.
+  size_t batch_count = 0;
+  size_t estimated_size = 256;
+  for (const auto &bv : cluster.buffer) {
+    if (batch_count >= 25)
+      break;
+    size_t entry_size = bv.value.size() * 2 + 160;
+    if (batch_count > 0 && estimated_size + entry_size > 4096)
+      break;
+    estimated_size += entry_size;
+    batch_count++;
+  }
   if (batch_count == 0)
     return;
 
@@ -1285,31 +1641,60 @@ void ZabbixAgent2Component::send_heartbeat_(ActiveServerCluster &cluster, int64_
   cluster.next_heartbeat_ms = now_ms + static_cast<int64_t>(this->heartbeat_frequency_ms_);
 }
 
-void ZabbixAgent2Component::process_sender_queue_(int64_t now_ms) {
-  if (this->sender_clusters_.empty() || this->sender_mutex_ == nullptr)
-    return;
+void ZabbixAgent2Component::sender_task_trampoline_(void *arg) {
+  auto *ctx = static_cast<SenderTaskCtx *>(arg);
+  auto *self = ctx->self;
+  size_t cluster_index = ctx->cluster_index;
+  delete ctx;
+  self->sender_task_loop_(cluster_index);
+  vTaskDelete(nullptr);
+}
 
-  for (size_t c_idx = 0; c_idx < this->sender_clusters_.size(); ++c_idx) {
-    uint32_t bit = (c_idx < 32) ? (1U << c_idx) : 0U;
-    if (bit == 0U)
-      continue;
+void ZabbixAgent2Component::sender_task_loop_(size_t c_idx) {
+  const uint32_t bit = 1U << c_idx;
+  auto &cluster = this->sender_clusters_[c_idx];
 
+  while (true) {
     std::vector<SenderQueueItem> batch;
-    if (xSemaphoreTake(this->sender_mutex_, pdMS_TO_TICKS(10)) == pdTRUE) {
-      if (!this->sender_queue_.empty() && now_ms >= this->sender_next_retry_ms_[c_idx]) {
-        for (const auto &it : this->sender_queue_) {
-          if ((it.pending_cluster_mask & bit) != 0U) {
-            batch.push_back(it);
-            if (batch.size() >= 16)
-              break;
-          }
-        }
+    size_t expired = 0;
+    size_t unavailable = 0;
+    int64_t now_ms = now_ms_();
+    bool connected = network::is_connected();
+    xSemaphoreTake(this->sender_mutex_, portMAX_DELAY);
+    int active_idx = this->sender_active_cluster_index_[c_idx];
+    bool host_missing = active_idx >= 0 && this->clusters_[active_idx].host_missing;
+    size_t estimated_size = 256;
+    for (auto &it : this->sender_queue_) {
+      if ((it.pending_cluster_mask & bit) == 0U)
+        continue;
+      if (now_ms - it.queued_ms >= SENDER_MAX_AGE_MS) {
+        ++expired;
+      } else if (!connected || (host_missing && it.host == this->hostname_)) {
+        ++unavailable;
+      } else {
+        size_t entry_size = it.value.size() * 2 + it.key.size() + it.host.size() + 160;
+        if (batch.size() >= 16 || (!batch.empty() && estimated_size + entry_size > 4096))
+          break;
+        estimated_size += entry_size;
+        batch.push_back(it);
       }
-      xSemaphoreGive(this->sender_mutex_);
+      it.pending_cluster_mask &= ~bit;
     }
-
+    this->sender_queue_.erase(
+        std::remove_if(this->sender_queue_.begin(), this->sender_queue_.end(),
+                       [](const SenderQueueItem &it) { return it.pending_cluster_mask == 0U; }),
+        this->sender_queue_.end());
     if (batch.empty())
-      continue;
+      this->sender_task_running_[c_idx] = false;
+    xSemaphoreGive(this->sender_mutex_);
+
+    if (expired != 0)
+      ESP_LOGW(TAG, "Zabbix sender cluster %zu dropped %zu expired value(s)", c_idx, expired);
+    if (unavailable != 0)
+      ESP_LOGW(TAG, "Zabbix sender cluster %zu dropped %zu value(s): host or network unavailable",
+               c_idx, unavailable);
+    if (batch.empty())
+      return;
 
     auto req_buf = json::build_json([&](JsonObject root) {
       root["request"] = "sender data";
@@ -1327,65 +1712,45 @@ void ZabbixAgent2Component::process_sender_queue_(int64_t now_ms) {
     });
 
     std::string resp_str;
-    bool delivered =
-        this->send_to_cluster_(this->sender_clusters_[c_idx], std::string(req_buf.c_str()), resp_str);
+    int64_t deadline_ms = batch.front().queued_ms + SENDER_MAX_AGE_MS;
+    bool delivered = this->send_to_cluster_(cluster, std::string(req_buf.c_str()), resp_str,
+                                           true, deadline_ms);
 
     std::string info;
-    long failed_count = 0;
+    bool success = false;
     if (delivered) {
       json::parse_json(resp_str, [&](JsonObject root) -> bool {
+        const char *response = root["response"].as<const char *>();
+        success = response != nullptr && std::strcmp(response, "success") == 0;
         const char *info_c = root["info"].as<const char *>();
         if (info_c != nullptr)
           info = info_c;
         return true;
       });
-      auto fpos = info.find("failed:");
-      if (fpos != std::string::npos)
-        failed_count = std::strtol(info.c_str() + fpos + 7, nullptr, 10);
     }
-
-    if (delivered && failed_count == 0) {
+    long processed_count = 0;
+    long failed_count = 0;
+    long total_count = 0;
+    bool valid_counts = std::sscanf(info.c_str(), "processed: %ld; failed: %ld; total: %ld",
+                                    &processed_count, &failed_count, &total_count) == 3 &&
+                        total_count == static_cast<long>(batch.size()) &&
+                        processed_count >= 0 && processed_count <= total_count &&
+                        failed_count == total_count - processed_count;
+    const auto &endpoint = cluster.nodes[cluster.active_node_idx];
+    if (delivered && success && valid_counts && failed_count == 0) {
       ESP_LOGD(TAG, "Zabbix sender to %s:%u delivered %zu item(s): %s",
-               this->sender_clusters_[c_idx].nodes[this->sender_clusters_[c_idx].active_node_idx].host.c_str(),
-               this->sender_clusters_[c_idx].nodes[this->sender_clusters_[c_idx].active_node_idx].port,
-               batch.size(), info.c_str());
-
-      if (xSemaphoreTake(this->sender_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-        size_t cleared = 0;
-        for (auto &it : this->sender_queue_) {
-          if ((it.pending_cluster_mask & bit) != 0U) {
-            it.pending_cluster_mask &= ~bit;
-            if (++cleared >= batch.size())
-              break;
-          }
-        }
-        while (!this->sender_queue_.empty() &&
-               this->sender_queue_.front().pending_cluster_mask == 0U) {
-          this->sender_queue_.pop_front();
-        }
-        this->sender_backoff_ms_[c_idx] = 5000;
-        this->sender_next_retry_ms_[c_idx] = 0;
-        xSemaphoreGive(this->sender_mutex_);
-      }
+               endpoint.host.c_str(), endpoint.port, batch.size(), info.c_str());
+    } else if (delivered && success && valid_counts) {
+      ESP_LOGW(TAG, "Zabbix sender to %s:%u rejected %ld item(s); batch discarded: %s",
+               endpoint.host.c_str(), endpoint.port, failed_count, info.c_str());
+    } else if (delivered) {
+      ESP_LOGW(TAG, "Zabbix sender to %s:%u returned an error or invalid response; "
+                    "discarding %zu item(s): %s",
+               endpoint.host.c_str(), endpoint.port, batch.size(),
+               info.empty() ? "no details" : info.c_str());
     } else {
-      if (delivered) {
-        ESP_LOGW(TAG, "Zabbix sender to %s:%u rejected %ld item(s): %s",
-                 this->sender_clusters_[c_idx].nodes[this->sender_clusters_[c_idx].active_node_idx].host.c_str(),
-                 this->sender_clusters_[c_idx].nodes[this->sender_clusters_[c_idx].active_node_idx].port,
-                 failed_count, info.c_str());
-      }
-      if (xSemaphoreTake(this->sender_mutex_, pdMS_TO_TICKS(20)) == pdTRUE) {
-        uint32_t backoff = this->sender_backoff_ms_[c_idx];
-        this->sender_next_retry_ms_[c_idx] = now_ms + static_cast<int64_t>(backoff);
-        this->sender_backoff_ms_[c_idx] = std::min<uint32_t>(backoff * 2U, 30000U);
-        if (!delivered) {
-          ESP_LOGW(TAG, "Zabbix sender to %s:%u unreachable; retrying %zu item(s) in %" PRIu32 "ms",
-                   this->sender_clusters_[c_idx].nodes[this->sender_clusters_[c_idx].active_node_idx].host.c_str(),
-                   this->sender_clusters_[c_idx].nodes[this->sender_clusters_[c_idx].active_node_idx].port,
-                   batch.size(), backoff);
-        }
-        xSemaphoreGive(this->sender_mutex_);
-      }
+      ESP_LOGW(TAG, "Zabbix sender to %s:%u failed or expired; discarding %zu item(s)",
+               endpoint.host.c_str(), endpoint.port, batch.size());
     }
   }
 }

@@ -1,0 +1,164 @@
+# M5StickC Plus with ENV III hat (SHT30 temperature/humidity, QMP6988 pressure/temperature)
+# + Zabbix Agent 2 with agent.discovery LLD example.
+# Link the "ESP32 by Zabbix agent discovery" template to the host; discovery creates
+# the items below automatically (poll items are polled actively, send_on_* items as trapper).
+
+esphome:
+  name: m5stick-env3
+  friendly_name: "M5Stick ENV III"
+
+esp32:
+  board: m5stick-c
+  framework:
+    type: esp-idf
+
+logger:
+
+ota:
+  platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+
+web_server:
+  port: 80
+
+debug:
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/NTMPowers/Zabbix_Agent2_ESPHome
+      ref: main
+    components: [zabbix_agent2]
+    refresh: always
+
+# ENV III hat I2C bus (SDA GPIO0, SCL GPIO26)
+i2c:
+  id: bus_env
+  sda: GPIO0
+  scl: GPIO26
+  scan: true
+
+# Display SPI bus (ST7789V on the M5StickC Plus)
+spi:
+  clk_pin: GPIO13
+  mosi_pin: GPIO15
+
+font:
+  - file: "gfonts://Roboto"
+    id: roboto
+    size: 14
+
+display:
+  - platform: st7789v
+    id: env_display
+    model: TTGO TDisplay 135x240
+    cs_pin: GPIO5
+    dc_pin: GPIO23
+    reset_pin: GPIO18
+    rotation: 270
+    lambda: |-
+      it.fill(Color(0, 0, 0));
+      it.printf(6, 4, id(roboto), Color(255, 255, 255), TextAlign::TOP_LEFT, "ENV III");
+      if (id(env_temperature).has_state())
+        it.printf(6, 28, id(roboto), Color(255, 180, 0), TextAlign::TOP_LEFT, "Temp   %.1f C", id(env_temperature).state);
+      if (id(env_humidity).has_state())
+        it.printf(6, 52, id(roboto), Color(0, 200, 255), TextAlign::TOP_LEFT, "Humid  %.1f %%", id(env_humidity).state);
+      if (id(env_pressure).has_state())
+        it.printf(6, 76, id(roboto), Color(0, 255, 120), TextAlign::TOP_LEFT, "Press  %.1f hPa", id(env_pressure).state);
+      if (id(env_button_a).has_state())
+        it.printf(6, 100, id(roboto), Color(255, 255, 255), TextAlign::TOP_LEFT, "Button %s", id(env_button_a).state ? "pressed" : "released");
+
+sensor:
+  - platform: sht3xd
+    i2c_id: bus_env
+    address: 0x44
+    update_interval: 30s
+    temperature:
+      name: "ENV Temperature"
+      id: env_temperature
+      accuracy_decimals: 2
+    humidity:
+      name: "ENV Humidity"
+      id: env_humidity
+      accuracy_decimals: 1
+
+  # Pressure sensor on newer ENV III revisions is a QMP6988 (0x70);
+  # older revisions used a BMP280 at 0x76 (platform: bmp280_i2c).
+  - platform: qmp6988
+    i2c_id: bus_env
+    address: 0x70
+    update_interval: 30s
+    temperature:
+      name: "Pressure Sensor Temperature"
+      id: qmp_temperature
+      accuracy_decimals: 2
+    pressure:
+      name: "ENV Pressure"
+      id: env_pressure
+      accuracy_decimals: 1
+
+  - platform: debug
+    free:
+      id: esp_free_heap
+      name: "ESP32 Free Heap"
+
+binary_sensor:
+  - platform: gpio
+    pin:
+      number: GPIO37
+      inverted: true
+    name: "Button A"
+    id: env_button_a
+    on_state:
+      then:
+        - component.update: env_display
+
+zabbix_agent2:
+  hostname: "m5stick-env3"
+  host_metadata: "esphome m5stick env3 discovery example"
+  key_prefix: "esp32"
+
+  server_active:
+    - "192.168.1.10"
+
+  tls_connect: psk
+  tls_accept: psk
+  tls_psk_identity: "zabbix"
+  tls_psk_file: !secret zabbix_psk
+
+  items:
+    - key: "env.temperature"
+      name: "ENV Temperature"
+      sensor: env_temperature
+      accuracy_decimals: 2
+
+    - key: "env.humidity"
+      name: "ENV Humidity"
+      sensor: env_humidity
+      send_on_change: true
+      accuracy_decimals: 1
+
+    - key: "env.pressure"
+      name: "ENV Pressure"
+      sensor: env_pressure
+      send_on_update: true
+      accuracy_decimals: 1
+
+    - key: "env.qmp_temperature"
+      name: "Pressure Sensor Temperature"
+      sensor: qmp_temperature
+      accuracy_decimals: 2
+
+    - key: "env.button_a"
+      name: "Button A"
+      binary_sensor: env_button_a
+      send_on_change: true
+
+    - key: "esp32.heap.free"
+      name: "ESP32 Free Heap"
+      sensor: esp_free_heap
+      accuracy_decimals: 0

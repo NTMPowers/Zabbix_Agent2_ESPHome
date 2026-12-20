@@ -17,7 +17,7 @@ from esphome.components import (
 import esphome.components.esp32 as esp32_comp
 from esphome.components.esp32 import add_idf_sdkconfig_option
 import esphome.config_validation as cv
-from esphome.const import CONF_ID, CONF_KEY, CONF_TIMEOUT, CONF_VALUE
+from esphome.const import CONF_ID, CONF_KEY, CONF_NAME, CONF_TIMEOUT, CONF_VALUE
 from esphome.core import CORE, ID
 
 CODEOWNERS = ["@custom"]
@@ -38,6 +38,7 @@ CONF_REFRESH_ACTIVE_CHECKS = "refresh_active_checks"
 CONF_HEARTBEAT_FREQUENCY = "heartbeat_frequency"
 CONF_BUFFER_SEND = "buffer_send"
 CONF_BUFFER_SIZE = "buffer_size"
+CONF_KEY_PREFIX = "key_prefix"
 
 CONF_TLS_CONNECT = "tls_connect"
 CONF_TLS_ACCEPT = "tls_accept"
@@ -151,6 +152,15 @@ def _validate_ipv4(value):
         return str(ipaddress.IPv4Address(value))
     except ipaddress.AddressValueError as err:
         raise cv.Invalid(f"expected an IPv4 address, got '{value}'") from err
+
+
+def _validate_key_prefix(value):
+    value = cv.string_strict(value).strip()
+    if len(value) > 64:
+        raise cv.Invalid("key_prefix must be at most 64 characters")
+    if any(c in value for c in '[]", \t'):
+        raise cv.Invalid("key_prefix must not contain brackets, quotes, commas or whitespace")
+    return value
 
 
 def _load_pem_or_inline(value, label):
@@ -281,6 +291,7 @@ ENTITY_SCHEMA = cv.All(
             cv.Optional(CONF_SEND_ON_CHANGE, default=False): cv.boolean,
             cv.Optional(CONF_SEND_ON_UPDATE, default=False): cv.boolean,
             cv.Optional(CONF_ACCURACY_DECIMALS): cv.int_range(min=0, max=6),
+            cv.Optional(CONF_NAME, default=""): cv.All(cv.string_strict, cv.Length(max=255)),
         }
     ),
     cv.has_exactly_one_key(
@@ -318,6 +329,7 @@ CONFIG_SCHEMA = cv.All(
             ): cv.positive_time_period_seconds,
             cv.Optional(CONF_BUFFER_SEND, default="5s"): cv.positive_time_period_seconds,
             cv.Optional(CONF_BUFFER_SIZE, default=1000): cv.int_range(min=2, max=65535),
+            cv.Optional(CONF_KEY_PREFIX, default=""): _validate_key_prefix,
             cv.Optional(CONF_TIMEOUT, default="10s"): cv.positive_time_period_seconds,
             cv.Optional(CONF_TLS_CONNECT, default="unencrypted"): cv.one_of(
                 "unencrypted", "psk", "cert", lower=True
@@ -434,6 +446,8 @@ async def to_code(config):
     )
     cg.add(var.set_buffer_send_ms(config[CONF_BUFFER_SEND].total_milliseconds))
     cg.add(var.set_buffer_size(config[CONF_BUFFER_SIZE]))
+    if config[CONF_KEY_PREFIX]:
+        cg.add(var.set_key_prefix(config[CONF_KEY_PREFIX]))
     cg.add(var.set_timeout_ms(config[CONF_TIMEOUT].total_milliseconds))
 
     cg.add(var.set_tls_connect_mode(TLS_MODES[tls_connect_str]))
@@ -458,49 +472,50 @@ async def to_code(config):
         send_on_change = item[CONF_SEND_ON_CHANGE]
         send_on_update = item[CONF_SEND_ON_UPDATE]
         decimals = item.get(CONF_ACCURACY_DECIMALS, -1)
+        item_name = item.get(CONF_NAME, "")
 
         if CONF_SENSOR in item:
             ent = await cg.get_variable(item[CONF_SENSOR])
             poller = await _resolve_poller(item, item[CONF_SENSOR])
             if poller is not None:
-                cg.add(var.bind_sensor(key, ent, send_on_change, send_on_update, decimals, poller))
+                cg.add(var.bind_sensor(key, ent, send_on_change, send_on_update, decimals, item_name, poller))
             else:
-                cg.add(var.bind_sensor(key, ent, send_on_change, send_on_update, decimals))
+                cg.add(var.bind_sensor(key, ent, send_on_change, send_on_update, decimals, item_name))
         elif CONF_BINARY_SENSOR in item:
             ent = await cg.get_variable(item[CONF_BINARY_SENSOR])
             poller = await _resolve_poller(item, item[CONF_BINARY_SENSOR])
             if poller is not None:
-                cg.add(var.bind_binary_sensor(key, ent, send_on_change, send_on_update, poller))
+                cg.add(var.bind_binary_sensor(key, ent, send_on_change, send_on_update, item_name, poller))
             else:
-                cg.add(var.bind_binary_sensor(key, ent, send_on_change, send_on_update))
+                cg.add(var.bind_binary_sensor(key, ent, send_on_change, send_on_update, item_name))
         elif CONF_TEXT_SENSOR in item:
             ent = await cg.get_variable(item[CONF_TEXT_SENSOR])
             poller = await _resolve_poller(item, item[CONF_TEXT_SENSOR])
             if poller is not None:
-                cg.add(var.bind_text_sensor(key, ent, send_on_change, send_on_update, poller))
+                cg.add(var.bind_text_sensor(key, ent, send_on_change, send_on_update, item_name, poller))
             else:
-                cg.add(var.bind_text_sensor(key, ent, send_on_change, send_on_update))
+                cg.add(var.bind_text_sensor(key, ent, send_on_change, send_on_update, item_name))
         elif CONF_SWITCH in item:
             ent = await cg.get_variable(item[CONF_SWITCH])
             poller = await _resolve_poller(item, item[CONF_SWITCH])
             if poller is not None:
-                cg.add(var.bind_switch(key, ent, send_on_change, send_on_update, poller))
+                cg.add(var.bind_switch(key, ent, send_on_change, send_on_update, item_name, poller))
             else:
-                cg.add(var.bind_switch(key, ent, send_on_change, send_on_update))
+                cg.add(var.bind_switch(key, ent, send_on_change, send_on_update, item_name))
         elif CONF_NUMBER in item:
             ent = await cg.get_variable(item[CONF_NUMBER])
             poller = await _resolve_poller(item, item[CONF_NUMBER])
             if poller is not None:
-                cg.add(var.bind_number(key, ent, send_on_change, send_on_update, decimals, poller))
+                cg.add(var.bind_number(key, ent, send_on_change, send_on_update, decimals, item_name, poller))
             else:
-                cg.add(var.bind_number(key, ent, send_on_change, send_on_update, decimals))
+                cg.add(var.bind_number(key, ent, send_on_change, send_on_update, decimals, item_name))
         elif CONF_SELECT in item:
             ent = await cg.get_variable(item[CONF_SELECT])
             poller = await _resolve_poller(item, item[CONF_SELECT])
             if poller is not None:
-                cg.add(var.bind_select(key, ent, send_on_change, send_on_update, poller))
+                cg.add(var.bind_select(key, ent, send_on_change, send_on_update, item_name, poller))
             else:
-                cg.add(var.bind_select(key, ent, send_on_change, send_on_update))
+                cg.add(var.bind_select(key, ent, send_on_change, send_on_update, item_name))
 
 
 ZABBIX_SEND_SCHEMA = cv.Schema(

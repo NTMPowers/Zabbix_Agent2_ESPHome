@@ -9,6 +9,7 @@ certs/
 # Python
 __pycache__/
 *.pyc
+/tests/
 
 # Editor and OS files
 .vscode/

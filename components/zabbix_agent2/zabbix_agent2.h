@@ -7,6 +7,7 @@
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/defines.h"
+#include "esphome/core/entity_base.h"
 
 #ifdef USE_SENSOR
 #include "esphome/components/sensor/sensor.h"
@@ -55,7 +56,10 @@ struct BoundEntity {
   std::string key;
   EntityDomain domain;
   void *ptr{nullptr};
+  EntityBase *base{nullptr};
   PollingComponent *poller{nullptr};
+  std::string name;
+  uint32_t poll_interval_ms{0};
   bool send_on_change{false};
   bool send_on_update{false};
   bool update_via_callback{false};
@@ -112,6 +116,7 @@ struct ActiveServerCluster {
   int64_t next_retry_flush_ms{0};
   int64_t flush_retry_ms{0};
   bool upload_enabled{true};
+  bool host_missing{false};
   std::vector<ActiveItem> items;
   std::deque<BufferedAgentValue> buffer;
 };
@@ -122,6 +127,7 @@ struct SenderQueueItem {
   std::string value;
   int64_t clock{0};
   int32_t ns{0};
+  int64_t queued_ms{0};
   uint32_t pending_cluster_mask{0};
 };
 
@@ -148,6 +154,7 @@ class ZabbixAgent2Component : public Component {
   void set_heartbeat_frequency_ms(uint32_t ms) { this->heartbeat_frequency_ms_ = ms; }
   void set_buffer_send_ms(uint32_t ms) { this->buffer_send_ms_ = ms; }
   void set_buffer_size(size_t sz) { this->buffer_size_ = sz; }
+  void set_key_prefix(const std::string &prefix) { this->key_prefix_ = prefix; }
   void set_timeout_ms(uint32_t ms) { this->timeout_ms_ = ms; }
 
   void set_tls_connect_mode(TlsMode mode) { this->tls_.set_connect_mode(mode); }
@@ -177,7 +184,7 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_SENSOR
   template<typename T, typename P = PollingComponent>
   void bind_sensor(const std::string &key, T *obj, bool send_on_change, bool send_on_update, int8_t decimals,
-                   P *poller_candidate = nullptr) {
+                   const std::string &name, P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -187,7 +194,8 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::SENSOR,
-                                           static_cast<sensor::Sensor *>(obj), poller,
+                                           static_cast<sensor::Sensor *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, decimals, false, ""});
     if (send_on_update)
       this->register_update_callback_(obj);
@@ -196,7 +204,7 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_BINARY_SENSOR
   template<typename T, typename P = PollingComponent>
   void bind_binary_sensor(const std::string &key, T *obj, bool send_on_change, bool send_on_update,
-                          P *poller_candidate = nullptr) {
+                          const std::string &name, P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -206,7 +214,8 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::BINARY_SENSOR,
-                                           static_cast<binary_sensor::BinarySensor *>(obj), poller,
+                                           static_cast<binary_sensor::BinarySensor *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, -1, false, ""});
 #ifdef USE_BINARY_SENSOR_RAW_CALLBACK
     if (send_on_update) {
@@ -219,7 +228,7 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_TEXT_SENSOR
   template<typename T, typename P = PollingComponent>
   void bind_text_sensor(const std::string &key, T *obj, bool send_on_change, bool send_on_update,
-                        P *poller_candidate = nullptr) {
+                        const std::string &name, P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -229,7 +238,8 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::TEXT_SENSOR,
-                                           static_cast<text_sensor::TextSensor *>(obj), poller,
+                                           static_cast<text_sensor::TextSensor *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, -1, false, ""});
     if (send_on_update)
       this->register_update_callback_(obj);
@@ -238,7 +248,7 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_SWITCH
   template<typename T, typename P = PollingComponent>
   void bind_switch(const std::string &key, T *obj, bool send_on_change, bool send_on_update,
-                   P *poller_candidate = nullptr) {
+                   const std::string &name, P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -248,7 +258,8 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::SWITCH,
-                                           static_cast<switch_::Switch *>(obj), poller,
+                                           static_cast<switch_::Switch *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, -1, false, ""});
     if (send_on_update)
       this->register_update_callback_(obj);
@@ -257,7 +268,7 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_NUMBER
   template<typename T, typename P = PollingComponent>
   void bind_number(const std::string &key, T *obj, bool send_on_change, bool send_on_update, int8_t decimals,
-                   P *poller_candidate = nullptr) {
+                   const std::string &name, P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -267,7 +278,8 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::NUMBER,
-                                           static_cast<number::Number *>(obj), poller,
+                                           static_cast<number::Number *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, decimals, false, ""});
     if (send_on_update)
       this->register_update_callback_(obj);
@@ -276,7 +288,7 @@ class ZabbixAgent2Component : public Component {
 #ifdef USE_SELECT
   template<typename T, typename P = PollingComponent>
   void bind_select(const std::string &key, T *obj, bool send_on_change, bool send_on_update,
-                   P *poller_candidate = nullptr) {
+                   const std::string &name, P *poller_candidate = nullptr) {
     PollingComponent *poller = nullptr;
     if constexpr (std::is_convertible_v<T *, PollingComponent *>) {
       poller = static_cast<PollingComponent *>(obj);
@@ -286,7 +298,8 @@ class ZabbixAgent2Component : public Component {
       }
     }
     this->entities_.push_back(BoundEntity{key, EntityDomain::SELECT,
-                                           static_cast<select::Select *>(obj), poller,
+                                           static_cast<select::Select *>(obj), static_cast<EntityBase *>(obj), poller, name,
+                                           poller != nullptr ? poller->get_update_interval() : 0,
                                            send_on_change, send_on_update, false, -1, false, ""});
     if (send_on_update)
       this->register_update_callback_(obj);
@@ -298,6 +311,8 @@ class ZabbixAgent2Component : public Component {
  protected:
   static void network_task_trampoline_(void *arg);
   void network_task_loop_();
+  static void sender_task_trampoline_(void *arg);
+  void sender_task_loop_(size_t cluster_index);
 
   void sync_snapshots_from_entities_();
   bool read_entity_state_(const BoundEntity &ent, bool &has_state, std::string &out_value) const;
@@ -318,10 +333,13 @@ class ZabbixAgent2Component : public Component {
 
   int connect_tcp_(const std::string &host, uint16_t port, uint32_t timeout_ms);
   bool send_zbx_request_(const ServerEndpoint &ep, const std::string &json_payload,
-                         std::string &json_response, bool expect_response = true);
+                         std::string &json_response, bool expect_response = true,
+                         int64_t deadline_ms = 0, bool *write_started = nullptr);
   bool send_to_cluster_(ActiveServerCluster &cluster, const std::string &json_payload,
-                        std::string &json_response, bool expect_response = true);
-  bool write_zbx_packet_(TlsConnection &conn, const std::string &json_payload);
+                        std::string &json_response, bool expect_response = true,
+                        int64_t deadline_ms = 0);
+  bool write_zbx_packet_(TlsConnection &conn, const std::string &json_payload,
+                         int64_t deadline_ms = 0);
   bool read_zbx_packet_(TlsConnection &conn, std::string &json_payload);
 
   void process_active_clusters_(int64_t now_ms);
@@ -330,12 +348,13 @@ class ZabbixAgent2Component : public Component {
   void send_heartbeat_(ActiveServerCluster &cluster, int64_t now_ms);
   bool parse_redirect_(const std::string &json_response, std::string &addr, uint64_t &revision,
                        bool &reset);
-  void process_sender_queue_(int64_t now_ms);
 
   static bool parse_endpoint_(const std::string &str, uint16_t default_port, ServerEndpoint &out);
   static bool parse_cluster_spec_(const std::string &cluster_spec, ActiveServerCluster &cluster);
   static int64_t parse_zbx_delay_ms_(const std::string &delay_str);
   static int64_t now_ms_();
+  std::string wrap_key_(const std::string &key) const;
+  std::string unwrap_key_(const std::string &key) const;
   static void capture_timestamp_if_synced_(int64_t &clock_out, int32_t &ns_out);
 
   std::string hostname_;
@@ -357,6 +376,7 @@ class ZabbixAgent2Component : public Component {
   uint32_t buffer_send_ms_{5000};
   size_t buffer_size_{1000};
   size_t sender_queue_size_{32};
+  std::string key_prefix_;
   uint32_t timeout_ms_{10000};
 
   ZabbixTlsTransport tls_;
@@ -374,8 +394,8 @@ class ZabbixAgent2Component : public Component {
   bool refresh_pending_{false};
 
   std::deque<SenderQueueItem> sender_queue_;
-  std::vector<int64_t> sender_next_retry_ms_;
-  std::vector<uint32_t> sender_backoff_ms_;
+  std::vector<int> sender_active_cluster_index_;
+  std::vector<bool> sender_task_running_;
   SemaphoreHandle_t sender_mutex_{nullptr};
   bool sender_no_dest_warned_{false};
 

@@ -1,0 +1,207 @@
+# Wii Balance Board (Arduino framework) with Zabbix agent discovery and certificate TLS.
+
+substitutions:
+  zabbix_component_path: ..\components
+
+esphome:
+  name: wii-balance-board
+  friendly_name: "Wii Balance Board"
+
+esp32:
+  board: esp32dev
+  variant: esp32
+  framework:
+    type: arduino
+    sdkconfig_options:
+      CONFIG_BT_ENABLED: y
+      CONFIG_BLUEDROID_ENABLED: y
+      CONFIG_CLASSIC_BT_ENABLED: y
+      CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY: y
+      CONFIG_BTDM_CTRL_MODEM_SLEEP: n
+
+logger:
+  level: INFO
+
+web_server:
+  port: 80
+  version: 3
+  sorting_groups:
+    - id: readings
+      name: "Wii Balance Board"
+      sorting_weight: 10
+    - id: config
+      name: "Config"
+      sorting_weight: 30
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+
+debug:
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/NTMPowers/Wii_Balance_Board_ESPHome
+      ref: main
+    components: [wii_balance_board]
+    refresh: always
+
+  - source:
+      type: local
+      path: ${zabbix_component_path}
+    components: [zabbix_agent2]
+
+globals:
+  - id: loading_offset
+    type: bool
+    initial_value: 'false'
+
+wii_balance_board:
+  id: wbb
+  led_pin: 22
+  led_inverted: true
+  temperature_sensor:
+    id: wbb_temperature
+    name: "Temperature"
+    web_server:
+      sorting_group_id: readings
+      sorting_weight: 30
+  reference_temperature_sensor:
+    id: wbb_reference_temperature
+    name: "Reference temperature"
+    web_server:
+      sorting_group_id: readings
+      sorting_weight: 40
+  battery_level:
+    id: wbb_battery
+    name: "Battery level"
+    web_server:
+      sorting_group_id: readings
+      sorting_weight: 20
+  weight:
+    id: wbb_weight
+    name: "Weight"
+    web_server:
+      sorting_group_id: readings
+      sorting_weight: 10
+  syncing:
+    id: wbb_syncing
+    name: "Syncing"
+    web_server:
+      sorting_group_id: config
+      sorting_weight: 30
+  ready_to_step_on:
+    id: wbb_ready_to_step_on
+    name: "Ready to weigh"
+    web_server:
+      sorting_group_id: readings
+      sorting_weight: 1
+  on_offset_loaded:
+    then:
+      - lambda: |-
+          id(loading_offset) = true;
+          char buf[16];
+          snprintf(buf, sizeof(buf), "%.2f", offset);
+          id(offset_text).publish_state(buf);
+          id(loading_offset) = false;
+  on_measurement:
+    then:
+      - logger.log:
+          format: "Weighed %.2f kg on %d%% battery"
+          args: ['weight', '(int) lroundf(id(wbb_battery).state)']
+
+sensor:
+  - platform: debug
+    free:
+      id: esp_free_heap
+      name: "ESP32 Free Heap"
+
+button:
+  - platform: template
+    name: "Start sync"
+    icon: "mdi:bluetooth-connect"
+    web_server:
+      sorting_group_id: config
+      sorting_weight: 20
+    on_press:
+      then:
+        - lambda: 'id(wbb)->sync(true);'
+  - platform: template
+    name: "Remove board"
+    icon: "mdi:bluetooth-off"
+    web_server:
+      sorting_group_id: config
+      sorting_weight: 40
+    on_press:
+      then:
+        - lambda: 'id(wbb)->remove_link_key();'
+  - platform: template
+    name: "Remove all boards"
+    icon: "mdi:delete-sweep"
+    web_server:
+      sorting_group_id: config
+      sorting_weight: 50
+    on_press:
+      then:
+        - lambda: 'id(wbb)->remove_all_link_keys();'
+
+text:
+  - platform: template
+    id: offset_text
+    name: "Weight offset"
+    mode: text
+    optimistic: true
+    web_server:
+      sorting_group_id: config
+      sorting_weight: 10
+    on_value:
+      then:
+        - if:
+            condition:
+              lambda: 'return !id(loading_offset);'
+            then:
+              - lambda: 'id(wbb)->set_offset(x);'
+
+zabbix_agent2:
+  hostname: "wii-balance-board-cert-discovery"
+  key_prefix: "esp32"
+
+  server_active:
+    - "192.168.1.10"
+
+  tls_connect: cert
+  tls_accept: cert
+  tls_ca_file: "certs/zabbix_ca.crt"
+  tls_cert_file: "certs/esp32.crt"
+  tls_key_file: "certs/esp32.key"
+  tls_server_cert_issuer: "CN=Zabbix CA"
+  tls_server_cert_subject: "CN=Zabbix Server"
+
+  items:
+    - key: "esp32.heap.free"
+      name: "ESP32 free heap"
+      sensor: esp_free_heap
+      accuracy_decimals: 0
+
+    - key: "wii.weight"
+      name: "Wii Balance Board weight"
+      sensor: wbb_weight
+      send_on_update: true
+      accuracy_decimals: 2
+
+    - key: "wii.battery"
+      name: "Wii Balance Board battery level"
+      sensor: wbb_battery
+      send_on_change: true
+      accuracy_decimals: 0
+
+    - key: "wii.temperature"
+      name: "Wii Balance Board temperature"
+      sensor: wbb_temperature
+      send_on_update: true
+      accuracy_decimals: 1
