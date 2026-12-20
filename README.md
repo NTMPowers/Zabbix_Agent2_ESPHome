@@ -29,7 +29,7 @@ Example templates for Zabbix 8.0 are in [examples/templates/](examples/templates
 - [`esp32_zabbix_cert.yaml`](examples/esp32_zabbix_cert.yaml) — certificate configuration (ESP-IDF).
 - [`esp32_wii_balance_board_zabbix_cert.yaml`](examples/esp32_wii_balance_board_zabbix_cert.yaml) — Wii Balance Board with Zabbix agent 2, certificate TLS (Arduino).
 - [`esp32_wii_balance_board_zabbix_cert_discovery.yaml`](examples/esp32_wii_balance_board_zabbix_cert_discovery.yaml) — Wii Balance Board with Zabbix agent 2, certificate TLS and discovery (Arduino).
-- [`esp32_m5stick_env3_discovery.yaml`](examples/esp32_m5stick_env3_discovery.yaml) — M5StickC Plus with ENV III hat, PSK and discovery (ESP-IDF).
+- [`esp32_m5stick_env3_discovery.yaml`](examples/esp32_m5stick_env3_discovery.yaml) — M5StickC Plus with ENV III hat, battery voltage and estimated battery level, PSK and discovery (ESP-IDF).
 
 The examples set `power_save_mode: none` for the WiFi connection. On weak signals, ESPHome's default light power save can delay packets enough to cause TLS handshake timeouts.
 
@@ -99,6 +99,8 @@ Autoregistration uses `server_active` and requires an autoregistration action on
 The `agent.discovery` key returns discovery data for the entities listed in `zabbix_agent2.items`, including their names, units, and other metadata. The [example discovery template](examples/templates/template_esp32_agent_discovery.yaml) creates unsigned integer items for binary sensors and switches, float items for sensors and numbers, and text items for text sensors and selects, using active checks or trapper delivery according to each item's settings.
 
 The example template uses an active discovery check, so `server_active` must be configured.
+
+Active discovery packets are limited to 5,119 bytes of JSON. Larger responses are truncated and discovery fails; the number of items that fit depends on their names and metadata.
 
 ```yaml
 zabbix_agent2:
