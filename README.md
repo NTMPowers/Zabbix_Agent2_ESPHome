@@ -2,7 +2,7 @@
 
 External ESPHome component implementing the Zabbix agent 2 protocol (version 8.0.0, variant 2) for ESP32: passive checks, active checks, sender (trapper) items, and TLS (`unencrypted`, PSK, or certificate) for outgoing and incoming connections.
 
-Built-in keys: `agent.ping`, `agent.version`, `agent.variant`, `agent.hostname`, `agent.hostmetadata`, `agent.discovery`, `system.uptime`. `agent.discovery` returns a low-level discovery JSON document describing the configured items (key, item name, domain, unit, device class, state class, accuracy, poll interval, poll/trapper access, value type, description); the generic discovery template in `examples/templates/` uses it to create items automatically, with poll intervals taken from the ESPHome polling components. For that template, set `key_prefix: "esp32"` so item keys are wrapped as `esp32[<key>,<category>]` (Zabbix item prototypes require the discovery macro inside key brackets, and unique keys per category).
+Built-in keys: `agent.ping`, `agent.version`, `agent.variant`, `agent.hostname`, `agent.hostmetadata`, `agent.discovery`, `system.uptime`. See [Discovery](#discovery) for automatic item creation.
 
 ## Requirements
 
@@ -94,6 +94,46 @@ Sender values are sent promptly and are not retried after a failed or rejected r
 
 Autoregistration uses `server_active` and requires an autoregistration action on the Zabbix server. `server` only permits passive checks, and `server_sender` alone does not register a host.
 
+### Discovery
+
+The [generic discovery template](examples/templates/template_esp32_agent_discovery.yaml) uses the active `agent.discovery` check to create Zabbix items from the entries in `zabbix_agent2.items`. It selects a numeric or text item and active or trapper access based on each entity and its send settings. Names, units and other entity metadata are included in the discovery data.
+
+1. Import the template into Zabbix 8.0 and link **ESP32 by Zabbix agent discovery** to the host.
+2. Set `key_prefix: "esp32"`, configure `server_active`, and list the entities to discover in the ESPHome YAML. Configure TLS to match the host.
+3. Flash the device. Zabbix creates or updates items when the discovery rule runs.
+
+```yaml
+zabbix_agent2:
+  hostname: "my-esp32"
+  key_prefix: "esp32"
+  server_active:
+    - "192.168.1.10"
+  items:
+    - key: "env.temperature"
+      name: "Room temperature"
+      sensor: room_temperature
+      accuracy_decimals: 1
+    - key: "button.a"
+      name: "Button A"
+      binary_sensor: button_a
+      send_on_change: true
+```
+
+The entity IDs in the example must be defined elsewhere in the ESPHome YAML. Discovery settings are:
+
+| Setting | Behavior |
+| :--- | :--- |
+| `key` | Required unique item key. The template wraps it as `esp32[<key>,<category>]`. |
+| `name` | Zabbix item name; defaults to the ESPHome entity name when omitted or empty. |
+| Entity ID | Exactly one of `sensor`, `binary_sensor`, `text_sensor`, `switch`, `number`, or `select`. |
+| `send_on_change`, `send_on_update` | Both default to `false`: Zabbix creates an active item. Enable either to create a trapper item; values are sent on changes or every publish, respectively. |
+| `accuracy_decimals` | Optional value formatting for sensors and numbers, from 0 to 6. Sensors otherwise use their entity accuracy. |
+| `poller` | Optional ID of the entity's polling component, if it cannot be identified automatically. |
+
+For active items, the polling interval is taken from the associated ESPHome polling component's `update_interval`, rounded down to whole seconds with a minimum of 1 second. If there is no usable polling interval, it defaults to `1m`. Trapper items are sent on publication rather than on a Zabbix polling schedule.
+
+The template's discovery rule runs every `1h` and deletes no-longer-discovered items after `30d`; both settings can be changed in Zabbix. Firmware changes appear after the next discovery run. `refresh_active_checks` (default `60s`) controls how often the device refreshes its active-check list, not the discovery rule's schedule.
+
 ### Sender action
 
 ```yaml
@@ -142,10 +182,6 @@ zabbix_agent2:
 openssl x509 -in zabbix_server.crt -noout -issuer -subject \
   -nameopt esc_2253,esc_ctrl,utf8,dump_nostr,dump_unknown,dump_der,sep_comma_plus,dn_rev,sname
 ```
-
-## Sender hardware test
-
-The sender regression test uses an ESP32 and Python 3.13 or later. Set Wi-Fi secrets for [the test configuration](tests/sender_policy_device.yaml), set `test_server` to the computer's IP address, and start [the mock server](tests/sender_policy_mock.py) with `--bind` set to that address. For the active-check test, set `active_server` to the same address with port `19051`; for sender-only testing, leave it empty and pass `--sender-only` to the mock. Start the mock before the device.
 
 ## Tested versions
 
