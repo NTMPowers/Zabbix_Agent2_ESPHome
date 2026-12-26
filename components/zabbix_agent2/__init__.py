@@ -363,6 +363,9 @@ def _configure_mbedtls_sdkconfig(listening: bool, tls_connect_str: str, tls_acce
 
     try:
         add_idf_sdkconfig_option("CONFIG_MBEDTLS_TLS_ENABLED", True)
+        # A handshake is mostly calculation; -O2 instead of -Os costs about 25 KB of flash.
+        add_idf_sdkconfig_option("CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_SIZE", False)
+        add_idf_sdkconfig_option("CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_PERF", True)
         if tls_connect_str != "unencrypted":
             add_idf_sdkconfig_option("CONFIG_MBEDTLS_TLS_CLIENT", True)
         if server_tls:

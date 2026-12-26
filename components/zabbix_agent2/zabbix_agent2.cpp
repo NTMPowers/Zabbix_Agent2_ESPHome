@@ -20,6 +20,7 @@
 #include <span>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <memory>
 #include <netdb.h>
 #include <new>
 #include <netinet/tcp.h>
@@ -38,6 +39,21 @@ namespace esphome::zabbix_agent2 {
 static const char *const TAG = "zabbix_agent2";
 static constexpr size_t MAX_ZBX_PACKET_SIZE = 262144;
 static constexpr int64_t SENDER_MAX_AGE_MS = 5000;
+// Attempts to find memory for one value before Zabbix is told it cannot be sent (about a minute).
+static constexpr uint8_t MAX_VALUE_BUILD_FAILURES = 5;
+static constexpr const char *VALUE_TOO_LARGE = "Value is too large for the device to send";
+static constexpr uint32_t SENDER_BATCH_DELAY_MS = 50;
+static constexpr UBaseType_t NETWORK_TASK_PRIORITY = 1;
+
+// ESPHome runs its main loop pinned to core 1. A TLS handshake is about a second of pure
+// calculation, so keep it on the other core when there is one.
+static BaseType_t network_task_core() {
+#if CONFIG_FREERTOS_UNICORE
+  return tskNO_AFFINITY;
+#else
+  return 0;
+#endif
+}
 
 enum class DiscoveryValueType : uint8_t { INT, FLOAT, TEXT };
 
@@ -65,22 +81,6 @@ struct SenderTaskCtx {
   ZabbixAgent2Component *self;
   size_t cluster_index;
 };
-
-static inline JsonArray json_create_array(JsonObject obj, const char *name) {
-#if ARDUINOJSON_VERSION_MAJOR >= 7
-  return obj[name].to<JsonArray>();
-#else
-  return obj.createNestedArray(name);
-#endif
-}
-
-static inline JsonObject json_add_object(JsonArray arr) {
-#if ARDUINOJSON_VERSION_MAJOR >= 7
-  return arr.add<JsonObject>();
-#else
-  return arr.createNestedObject();
-#endif
-}
 
 std::string ZabbixAgent2Component::wrap_key_(const std::string &key) const {
   if (!this->discovery_enabled_ || key.empty())
@@ -323,8 +323,8 @@ void ZabbixAgent2Component::setup() {
   this->sync_snapshots_from_entities_();
 
   BaseType_t ok = xTaskCreatePinnedToCore(&ZabbixAgent2Component::network_task_trampoline_,
-                                          "zabbix_agent2", 10240, this, 3, &this->network_task_,
-                                          tskNO_AFFINITY);
+                                          "zabbix_agent2", 10240, this, NETWORK_TASK_PRIORITY, &this->network_task_,
+                                          network_task_core());
   if (ok != pdPASS) {
     ESP_LOGE(TAG, "Failed to create zabbix_agent2 FreeRTOS task");
     this->mark_failed();
@@ -419,29 +419,33 @@ bool ZabbixAgent2Component::read_entity_state_(const BoundEntity &ent, bool &has
 }
 
 void ZabbixAgent2Component::sync_snapshots_from_entities_() {
-  bool any_changed = false;
+  if (this->snapshot_mutex_ == nullptr)
+    return;
   for (size_t i = 0; i < this->entities_.size(); ++i) {
-    auto &ent = this->entities_[i];
+    const auto &ent = this->entities_[i];
+    // Only this task writes snapshots, so comparing needs no lock.
+    auto &snap = this->snapshots_[i];
+#ifdef USE_TEXT_SENSOR
+    // Text can be long; do not copy it just to find out that it has not changed.
+    if (ent.domain == EntityDomain::TEXT_SENSOR && ent.ptr != nullptr && snap.has_state) {
+      auto *text = static_cast<text_sensor::TextSensor *>(ent.ptr);
+      if (text->has_state() && text->state == snap.value)
+        continue;
+    }
+#endif
     bool has_state = false;
     std::string val;
     this->read_entity_state_(ent, has_state, val);
-    if (has_state != ent.last_has_state || val != ent.last_value) {
-      ent.last_has_state = has_state;
-      ent.last_value = val;
-      any_changed = true;
-      if (has_state && !ent.update_via_callback && (ent.send_on_change || ent.send_on_update)) {
-        this->send_trapper("", ent.key, val);
-      }
-    }
-  }
-
-  if (any_changed && this->snapshot_mutex_ != nullptr) {
-    if (xSemaphoreTake(this->snapshot_mutex_, pdMS_TO_TICKS(10)) == pdTRUE) {
-      for (size_t i = 0; i < this->entities_.size(); ++i) {
-        this->snapshots_[i].has_state = this->entities_[i].last_has_state;
-        this->snapshots_[i].value = this->entities_[i].last_value;
-      }
-      xSemaphoreGive(this->snapshot_mutex_);
+    if (has_state == snap.has_state && val == snap.value)
+      continue;
+    // Still different on the next loop, so a busy lock only delays the update.
+    if (xSemaphoreTake(this->snapshot_mutex_, pdMS_TO_TICKS(10)) != pdTRUE)
+      return;
+    snap.has_state = has_state;
+    snap.value = std::move(val);
+    xSemaphoreGive(this->snapshot_mutex_);
+    if (has_state && !ent.update_via_callback && (ent.send_on_change || ent.send_on_update)) {
+      this->send_trapper("", ent.key, snap.value);
     }
   }
 }
@@ -572,8 +576,8 @@ void ZabbixAgent2Component::send_trapper(const std::string &host, const std::str
       auto *ctx = new (std::nothrow) SenderTaskCtx{this, i};
       if (ctx != nullptr &&
           xTaskCreatePinnedToCore(&ZabbixAgent2Component::sender_task_trampoline_,
-                                  "zbx_sender", 10240, ctx, 3, nullptr,
-                                  tskNO_AFFINITY) == pdPASS) {
+                                  "zbx_sender", 10240, ctx, NETWORK_TASK_PRIORITY, nullptr,
+                                  network_task_core()) == pdPASS) {
         this->sender_task_running_[i] = true;
       } else {
         delete ctx;
@@ -593,9 +597,7 @@ void ZabbixAgent2Component::send_trapper(const std::string &host, const std::str
   }
 }
 
-static std::string json_escape_string(const std::string &in) {
-  std::string out;
-  out.reserve(in.size() + 2);
+template<typename Out> static void append_json_escaped(Out &out, std::string_view in) {
   for (unsigned char c : in) {
     switch (c) {
       case '"':
@@ -629,11 +631,72 @@ static std::string json_escape_string(const std::string &in) {
         }
     }
   }
-  return out;
 }
 
-static std::string build_discovery_json(const std::vector<BoundEntity> &entities) {
-  std::string out = "{\"data\":[";
+enum class JsonResult : uint8_t { OK, TOO_LARGE, NO_MEMORY };
+
+// Counts what would be written, so that the real buffer can be allocated once at its exact size.
+struct SizeCounter {
+  size_t size{0};
+  void operator+=(char) { this->size++; }
+  void operator+=(std::string_view text) { this->size += text.size(); }
+};
+
+struct JsonPacket {
+  std::unique_ptr<char[]> data;
+  size_t size{0};
+  std::string_view view() const { return {this->data.get(), this->size}; }
+  void operator+=(char c) { this->data[this->size++] = c; }
+  void operator+=(std::string_view text) {
+    std::memcpy(this->data.get() + this->size, text.data(), text.size());
+    this->size += text.size();
+  }
+};
+
+// Free memory to leave for TLS and the other tasks.
+static constexpr size_t MEMORY_RESERVE = 16384;
+
+static bool memory_available(size_t size) {
+  return size <= heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) &&
+         size + MEMORY_RESERVE <= heap_caps_get_free_size(MALLOC_CAP_8BIT);
+}
+
+// json::build_json() cuts its output at 5120 bytes and keeps every value in memory twice, so
+// packets that carry values are written here. `write` runs twice and must give the same output.
+template<typename F> static JsonResult build_json_packet(JsonPacket &packet, F &&write) {
+  packet.data.reset();
+  packet.size = 0;
+  SizeCounter counter;
+  write(counter);
+  if (counter.size > MAX_ZBX_PACKET_SIZE)
+    return JsonResult::TOO_LARGE;
+  if (!memory_available(counter.size))
+    return JsonResult::NO_MEMORY;
+  packet.data.reset(new (std::nothrow) char[counter.size]);
+  if (!packet.data)
+    return JsonResult::NO_MEMORY;
+  write(packet);
+  return JsonResult::OK;
+}
+
+template<typename Out> static void append_json_string(Out &out, std::string_view text) {
+  out += '"';
+  append_json_escaped(out, text);
+  out += '"';
+}
+
+template<typename Out> static void append_json_clock(Out &out, int64_t clock, int32_t ns) {
+  if (clock <= 0)
+    return;
+  out += ",\"clock\":";
+  out += std::to_string(clock);
+  out += ",\"ns\":";
+  out += std::to_string(ns);
+}
+
+template<typename Out>
+static void write_discovery_json(Out &out, const std::vector<BoundEntity> &entities) {
+  out += "{\"data\":[";
   bool first = true;
   std::vector<std::string> seen;
   for (const auto &ent : entities) {
@@ -747,15 +810,15 @@ static std::string build_discovery_json(const std::vector<BoundEntity> &entities
       out += ',';
     first = false;
     out += "{\"{#KEY}\":\"";
-    out += json_escape_string(ent.key);
+    append_json_escaped(out, ent.key);
     out += "\",\"{#NAME}\":\"";
-    out += json_escape_string(name);
+    append_json_escaped(out, name);
     out += "\",\"{#ENTITY}\":\"";
     out += entity_name;
     out += "\",\"{#UNIT}\":\"";
-    out += json_escape_string(unit);
+    append_json_escaped(out, unit);
     out += "\",\"{#DEVICE_CLASS}\":\"";
-    out += json_escape_string(device_class);
+    append_json_escaped(out, device_class);
     out += "\",\"{#ACCESS}\":\"";
     out += access;
     out += "\",\"{#TYPE}\":\"";
@@ -765,13 +828,12 @@ static std::string build_discovery_json(const std::vector<BoundEntity> &entities
     out += "\",\"{#DELAY}\":\"";
     out += delay_str;
     out += "\",\"{#STATECLASS}\":\"";
-    out += json_escape_string(state_class);
+    append_json_escaped(out, state_class);
     out += "\",\"{#DESCRIPTION}\":\"";
-    out += json_escape_string(description);
+    append_json_escaped(out, description);
     out += "\"}";
   }
   out += "]}";
-  return out;
 }
 
 ZabbixAgent2Component::KeyEvalResult ZabbixAgent2Component::eval_key_(const std::string &key,
@@ -806,7 +868,15 @@ ZabbixAgent2Component::KeyEvalResult ZabbixAgent2Component::eval_key_(const std:
       out_error = "Unsupported item key.";
       return KeyEvalResult::UNSUPPORTED;
     }
-    out_value = build_discovery_json(this->entities_);
+    SizeCounter counter;
+    write_discovery_json(counter, this->entities_);
+    if (!memory_available(counter.size + 1)) {
+      ESP_LOGE(TAG, "Not enough memory for %zu bytes of discovery data", counter.size);
+      out_error = VALUE_TOO_LARGE;
+      return KeyEvalResult::UNSUPPORTED;
+    }
+    out_value.reserve(counter.size);
+    write_discovery_json(out_value, this->entities_);
     return KeyEvalResult::OK;
   }
 
@@ -816,9 +886,14 @@ ZabbixAgent2Component::KeyEvalResult ZabbixAgent2Component::eval_key_(const std:
     for (const auto &snap : this->snapshots_) {
       if (snap.key == lookup_key) {
         bool ok = snap.has_state;
-        if (ok)
+        const bool fits = memory_available(snap.value.size() + 1);
+        if (ok && fits)
           out_value = snap.value;
         xSemaphoreGive(this->snapshot_mutex_);
+        if (ok && !fits) {
+          out_error = VALUE_TOO_LARGE;
+          return KeyEvalResult::UNSUPPORTED;
+        }
         if (!ok) {
           out_error = "Sensor state is not yet available.";
           return KeyEvalResult::UNAVAILABLE;
@@ -872,8 +947,8 @@ void ZabbixAgent2Component::network_task_loop_() {
               auto *ctx = new (std::nothrow) PassiveTaskCtx{this, client_fd};
               if (ctx != nullptr &&
                   xTaskCreatePinnedToCore(&ZabbixAgent2Component::passive_client_trampoline_,
-                                          "zbx_passive", 10240, ctx, 3, nullptr,
-                                          tskNO_AFFINITY) == pdPASS) {
+                                          "zbx_passive", 10240, ctx, NETWORK_TASK_PRIORITY, nullptr,
+                                          network_task_core()) == pdPASS) {
                 // Running in its own task; ctx freed by the trampoline.
               } else {
                 delete ctx;
@@ -1033,24 +1108,45 @@ void ZabbixAgent2Component::handle_passive_client_(int client_fd) {
 
   this->refresh_pollers_for_keys_(requested_keys);
 
-  auto resp_buf = json::build_json([&](JsonObject root) {
-    root["version"] = ZABBIX_AGENT_VERSION;
-    root["variant"] = ZABBIX_AGENT_VARIANT;
-    JsonArray data = json_create_array(root, "data");
-    for (const auto &k : requested_keys) {
-      JsonObject entry = json_add_object(data);
-      std::string val;
-      std::string err;
-      KeyEvalResult res = this->eval_key_(k, val, err);
-      if (res == KeyEvalResult::OK) {
-        entry["value"] = val;
-      } else {
-        entry["error"] = err;
-      }
-    }
-  });
+  struct PassiveResult {
+    std::string text;
+    bool ok;
+  };
+  std::vector<PassiveResult> results;
+  results.reserve(requested_keys.size());
+  for (const auto &k : requested_keys) {
+    std::string val;
+    std::string err;
+    const bool ok = this->eval_key_(k, val, err) == KeyEvalResult::OK;
+    results.push_back({std::move(ok ? val : err), ok});
+  }
 
-  this->write_zbx_packet_(conn, std::string(resp_buf.c_str()));
+  JsonPacket response;
+  auto write_response = [&](auto &out) {
+    out += "{\"version\":";
+    append_json_string(out, ZABBIX_AGENT_VERSION);
+    out += ",\"variant\":";
+    out += std::to_string(ZABBIX_AGENT_VARIANT);
+    out += ",\"data\":[";
+    for (size_t i = 0; i < results.size(); ++i) {
+      if (i != 0)
+        out += ',';
+      out += results[i].ok ? "{\"value\":" : "{\"error\":";
+      append_json_string(out, results[i].text);
+      out += '}';
+    }
+    out += "]}";
+  };
+  JsonResult result = build_json_packet(response, write_response);
+  if (result != JsonResult::OK) {
+    ESP_LOGE(TAG, "Passive check response is too large to send");
+    for (auto &entry : results)
+      entry = {VALUE_TOO_LARGE, false};
+    result = build_json_packet(response, write_response);
+  }
+
+  if (result == JsonResult::OK)
+    this->write_zbx_packet_(conn, response.view());
   this->tls_.close_connection(conn);
 }
 
@@ -1132,7 +1228,7 @@ int ZabbixAgent2Component::connect_tcp_(const std::string &host, uint16_t port,
   return fd;
 }
 
-bool ZabbixAgent2Component::write_zbx_packet_(TlsConnection &conn, const std::string &json_payload,
+bool ZabbixAgent2Component::write_zbx_packet_(TlsConnection &conn, std::string_view json_payload,
                                               int64_t deadline_ms) {
   uint32_t len = static_cast<uint32_t>(json_payload.size());
   uint8_t header[13];
@@ -1218,7 +1314,7 @@ bool ZabbixAgent2Component::read_zbx_packet_(TlsConnection &conn, std::string &j
 }
 
 bool ZabbixAgent2Component::send_zbx_request_(const ServerEndpoint &ep,
-                                              const std::string &json_payload,
+                                              std::string_view json_payload,
                                               std::string &json_response,
                                               bool expect_response, int64_t deadline_ms,
                                               bool *write_started) {
@@ -1262,7 +1358,7 @@ bool ZabbixAgent2Component::send_zbx_request_(const ServerEndpoint &ep,
 }
 
 bool ZabbixAgent2Component::send_to_cluster_(ActiveServerCluster &cluster,
-                                             const std::string &json_payload,
+                                             std::string_view json_payload,
                                              std::string &json_response,
                                              bool expect_response, int64_t deadline_ms) {
   if (cluster.nodes.empty())
@@ -1444,7 +1540,8 @@ void ZabbixAgent2Component::refresh_active_checks_(ActiveServerCluster &cluster,
                         ? 2000
                         : std::min<int64_t>(cluster.refresh_retry_ms * 2, 60000);
     cluster.refresh_retry_ms = delay;
-    cluster.next_refresh_ms = now_ms + delay;
+    // Count from the end of the attempt; a timeout can outlast the whole delay.
+    cluster.next_refresh_ms = now_ms_() + delay;
     return delay;
   };
 
@@ -1566,11 +1663,9 @@ void ZabbixAgent2Component::flush_active_buffer_(ActiveServerCluster &cluster, i
                         ? 2000
                         : std::min<int64_t>(cluster.flush_retry_ms * 2, 60000);
     cluster.flush_retry_ms = delay;
-    cluster.next_retry_flush_ms = now_ms + delay;
+    cluster.next_retry_flush_ms = now_ms_() + delay;
     return delay;
   };
-  // Stay below ESPHome's 5120-byte JSON serialization cap: large values
-  // (e.g. agent.discovery payloads) count double once escaped.
   size_t batch_count = 0;
   size_t estimated_size = 256;
   for (const auto &bv : cluster.buffer) {
@@ -1585,30 +1680,64 @@ void ZabbixAgent2Component::flush_active_buffer_(ActiveServerCluster &cluster, i
   if (batch_count == 0)
     return;
 
-  auto req_buf = json::build_json([&](JsonObject root) {
-    root["request"] = "agent data";
-    root["session"] = this->session_id_;
-    root["host"] = this->hostname_;
-    root["version"] = ZABBIX_AGENT_VERSION;
-    root["variant"] = ZABBIX_AGENT_VARIANT;
-    JsonArray data = json_create_array(root, "data");
-    for (size_t i = 0; i < batch_count; ++i) {
-      const auto &bv = cluster.buffer[i];
-      JsonObject obj = json_add_object(data);
-      obj["id"] = bv.id;
-      obj["itemid"] = bv.itemid;
-      obj["value"] = bv.value;
-      if (bv.state != 0)
-        obj["state"] = bv.state;
-      if (bv.clock > 0) {
-        obj["clock"] = bv.clock;
-        obj["ns"] = bv.ns;
+  JsonPacket request;
+  while (true) {
+    const JsonResult result = build_json_packet(request, [&](auto &out) {
+      out += "{\"request\":\"agent data\",\"session\":";
+      append_json_string(out, this->session_id_);
+      out += ",\"host\":";
+      append_json_string(out, this->hostname_);
+      out += ",\"version\":";
+      append_json_string(out, ZABBIX_AGENT_VERSION);
+      out += ",\"variant\":";
+      out += std::to_string(ZABBIX_AGENT_VARIANT);
+      out += ",\"data\":[";
+      for (size_t i = 0; i < batch_count; ++i) {
+        const auto &bv = cluster.buffer[i];
+        out += i == 0 ? "{\"id\":" : ",{\"id\":";
+        out += std::to_string(bv.id);
+        out += ",\"itemid\":";
+        out += std::to_string(bv.itemid);
+        out += ",\"value\":";
+        append_json_string(out, bv.value);
+        if (bv.state != 0) {
+          out += ",\"state\":";
+          out += std::to_string(bv.state);
+        }
+        append_json_clock(out, bv.clock, bv.ns);
+        out += '}';
       }
+      out += "]}";
+    });
+    if (result == JsonResult::OK)
+      break;
+    if (batch_count > 1) {
+      batch_count /= 2;
+      continue;
     }
-  });
+    auto &value = cluster.buffer.front();
+    if (result == JsonResult::NO_MEMORY && ++cluster.build_failures < MAX_VALUE_BUILD_FAILURES) {
+      int64_t delay = schedule_flush_retry();
+      ESP_LOGW(TAG, "Not enough memory to send a value of %zu bytes; will retry in %us", value.value.size(),
+               static_cast<unsigned>(delay / 1000));
+      return;
+    }
+    cluster.build_failures = 0;
+    if (value.state != 0 && value.value == VALUE_TOO_LARGE) {
+      schedule_flush_retry();
+      return;
+    }
+    // Report the item as unsupported, so that it cannot hold back the values behind it.
+    ESP_LOGE(TAG, "Item %llu: value of %zu bytes is too large to send",
+             static_cast<unsigned long long>(value.itemid), value.value.size());
+    value.value = VALUE_TOO_LARGE;
+    value.value.shrink_to_fit();
+    value.state = 1;
+  }
+  cluster.build_failures = 0;
 
   std::string resp_str;
-  if (this->send_to_cluster_(cluster, std::string(req_buf.c_str()), resp_str)) {
+  if (this->send_to_cluster_(cluster, request.view(), resp_str)) {
     bool packet_ok = true;
     std::string info;
     json::parse_json(resp_str, [&](JsonObject root) -> bool {
@@ -1671,6 +1800,7 @@ void ZabbixAgent2Component::sender_task_loop_(size_t c_idx) {
   const uint32_t bit = 1U << c_idx;
   auto &cluster = this->sender_clusters_[c_idx];
 
+  vTaskDelay(pdMS_TO_TICKS(SENDER_BATCH_DELAY_MS));
   while (true) {
     std::vector<SenderQueueItem> batch;
     size_t expired = 0;
@@ -1713,24 +1843,30 @@ void ZabbixAgent2Component::sender_task_loop_(size_t c_idx) {
     if (batch.empty())
       return;
 
-    auto req_buf = json::build_json([&](JsonObject root) {
-      root["request"] = "sender data";
-      JsonArray data = json_create_array(root, "data");
-      for (const auto &it : batch) {
-        JsonObject obj = json_add_object(data);
-        obj["host"] = it.host;
-        obj["key"] = it.key;
-        obj["value"] = it.value;
-        if (it.clock > 0) {
-          obj["clock"] = it.clock;
-          obj["ns"] = it.ns;
-        }
+    JsonPacket request;
+    const JsonResult result = build_json_packet(request, [&](auto &out) {
+      out += "{\"request\":\"sender data\",\"data\":[";
+      for (size_t i = 0; i < batch.size(); ++i) {
+        const auto &it = batch[i];
+        out += i == 0 ? "{\"host\":" : ",{\"host\":";
+        append_json_string(out, it.host);
+        out += ",\"key\":";
+        append_json_string(out, it.key);
+        out += ",\"value\":";
+        append_json_string(out, it.value);
+        append_json_clock(out, it.clock, it.ns);
+        out += '}';
       }
+      out += "]}";
     });
+    if (result != JsonResult::OK) {
+      ESP_LOGE(TAG, "Zabbix sender cluster %zu dropped %zu value(s): too large to send", c_idx, batch.size());
+      continue;
+    }
 
     std::string resp_str;
     int64_t deadline_ms = batch.front().queued_ms + SENDER_MAX_AGE_MS;
-    bool delivered = this->send_to_cluster_(cluster, std::string(req_buf.c_str()), resp_str,
+    bool delivered = this->send_to_cluster_(cluster, request.view(), resp_str,
                                            true, deadline_ms);
 
     std::string info;

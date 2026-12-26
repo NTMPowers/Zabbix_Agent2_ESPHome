@@ -33,6 +33,8 @@ Example templates for Zabbix 8.0 are in [examples/templates/](examples/templates
 
 The examples set `power_save_mode: none` for the WiFi connection. On weak signals, ESPHome's default light power save can delay packets enough to cause TLS handshake timeouts.
 
+TLS handshakes are serialized, and Zabbix network tasks share the ESPHome loop's priority to keep device components responsive during network activity. On dual-core chips they run on core 0, because the ESPHome loop runs on core 1. An RSA-2048 certificate handshake takes about 1.5 seconds on the original ESP32. Each open TLS connection needs about 42 KB of memory, so a new one waits while another is open and memory is short. Waiting counts toward the configured `timeout`.
+
 ## Configuration
 
 ```yaml
@@ -90,7 +92,7 @@ The two send options are independent:
 
 Both can be enabled; `send_on_update` includes changes, so no duplicate sends occur. If neither is enabled, no trapper items are sent and bound polling sensors are refreshed on demand when Zabbix polls them. Background polling by ESPHome stays enabled when either send option is set on a polling sensor.
 
-Sender values are sent promptly and are not retried after a failed or rejected request. The in-memory handoff holds at most 32 events and discards values that have waited five seconds; drops and failed deliveries are logged. If a matching active-check destination reports this host as missing, its sender values are discarded until active checks succeed. Other hosts and destinations remain independent.
+Sender values are briefly grouped into batches and are not retried after a failed or rejected request. The in-memory handoff holds at most 32 events and discards values that have waited five seconds; drops and failed deliveries are logged. If a matching active-check destination reports this host as missing, its sender values are discarded until active checks succeed. Other hosts and destinations remain independent.
 
 Autoregistration uses `server_active` and requires an autoregistration action on the Zabbix server. `server` only permits passive checks, and `server_sender` alone does not register a host.
 
@@ -100,7 +102,7 @@ The `agent.discovery` key returns discovery data for the entities listed in `zab
 
 The example template uses an active discovery check, so `server_active` must be configured.
 
-Active discovery packets are limited to 5,119 bytes of JSON. Larger responses are truncated and discovery fails; the number of items that fit depends on their names and metadata.
+Packets are limited by free device memory and a maximum of 256 KB. A value that does not fit is reported to Zabbix as an error for that item, and a sender value that does not fit is dropped and logged. On an original ESP32 with certificate TLS, discovery of 55 items works. Text values of several kilobytes are possible, but every one takes memory permanently, and several of them can exhaust it.
 
 ```yaml
 zabbix_agent2:
@@ -209,7 +211,7 @@ openssl x509 -in zabbix_server.crt -noout -issuer -subject \
 
 ## Tested versions
 
-Tested with ESPHome 2026.11.3 (ESP-IDF 5.5.6, Arduino 3.3.12) and ESPHome 2026.12.1 (ESP-IDF 6.1.1, Arduino 4.0.0).
+Tested with ESPHome 2026.11.3 (ESP-IDF 5.5.6, Arduino 3.3.12) and ESPHome 2026.12.2 (ESP-IDF 6.1.1, Arduino 4.0.0).
 
 ## License
 

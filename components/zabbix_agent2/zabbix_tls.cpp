@@ -8,6 +8,7 @@
 #include <cstring>
 #include <ctime>
 
+#include <esp_heap_caps.h>
 #include <esp_timer.h>
 #include <lwip/sockets.h>
 #include <sys/select.h>
@@ -42,13 +43,60 @@ namespace esphome::zabbix_agent2 {
 
 static const char *const TAG = "zabbix_agent2.tls";
 
+class HandshakeGateGuard {
+ public:
+  explicit HandshakeGateGuard(SemaphoreHandle_t gate) : gate_(gate) {}
+  ~HandshakeGateGuard() {
+    if (xSemaphoreGive(this->gate_) != pdTRUE)
+      ESP_LOGE(TAG, "Failed to release TLS handshake gate");
+  }
+  HandshakeGateGuard(const HandshakeGateGuard &) = delete;
+  HandshakeGateGuard &operator=(const HandshakeGateGuard &) = delete;
+
+ private:
+  SemaphoreHandle_t gate_;
+};
+
+static bool acquire_handshake_gate(SemaphoreHandle_t gate, uint32_t timeout_ms) {
+  if (gate == nullptr) {
+    ESP_LOGE(TAG, "TLS handshake gate is unavailable");
+    return false;
+  }
+  const uint64_t ticks = (static_cast<uint64_t>(timeout_ms) * configTICK_RATE_HZ + 999) / 1000;
+  const TickType_t wait = static_cast<TickType_t>(ticks < portMAX_DELAY ? ticks : portMAX_DELAY - 1);
+  if (xSemaphoreTake(gate, wait) != pdTRUE) {
+    ESP_LOGW(TAG, "Timed out waiting for TLS handshake gate");
+    return false;
+  }
+  return true;
+}
+
 static void log_mbedtls_err(const char *ctx, int err) {
   char buf[128];
   mbedtls_strerror(err, buf, sizeof(buf));
   ESP_LOGW(TAG, "%s failed: -0x%04x (%s)", ctx, static_cast<unsigned>(-err), buf);
 }
 
+// One TLS session needs about 42 KB. Without this wait, a poll, an active check and a sender value
+// arriving together could leave the rest of the device without memory.
+static constexpr size_t SESSION_MEMORY = 56 * 1024;
+
+// Call with the handshake gate held. A device that never has this much memory free still gets
+// one session at a time.
+void ZabbixTlsTransport::open_session_(TlsConnection &conn) {
+  while (this->open_sessions_ > 0 && heap_caps_get_free_size(MALLOC_CAP_8BIT) < SESSION_MEMORY &&
+         esp_timer_get_time() < conn.deadline_us) {
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+  this->open_sessions_++;
+  conn.has_session = true;
+}
+
 ZabbixTlsTransport::~ZabbixTlsTransport() {
+  if (this->handshake_gate_ != nullptr) {
+    vSemaphoreDelete(this->handshake_gate_);
+    this->handshake_gate_ = nullptr;
+  }
   if (!this->initialized_)
     return;
 #ifdef MBEDTLS_SSL_TLS_C
@@ -123,6 +171,12 @@ bool ZabbixTlsTransport::init(bool enable_server) {
   ESP_LOGE(TAG, "TLS support is disabled in mbedTLS");
   return false;
 #else
+  // A semaphore avoids retaining an inherited priority throughout the handshake.
+  this->handshake_gate_ = xSemaphoreCreateCounting(1, 1);
+  if (this->handshake_gate_ == nullptr) {
+    ESP_LOGE(TAG, "Failed to create TLS handshake gate");
+    return false;
+  }
 #ifdef ZBX_HAVE_PSA_CRYPTO_INIT
   psa_status_t psa_ret = psa_crypto_init();
   if (psa_ret != PSA_SUCCESS) {
@@ -447,13 +501,16 @@ int ZabbixTlsTransport::bio_send_cb_(void *ctx, const unsigned char *buf, size_t
   int sel = ::select(conn->fd + 1, nullptr, &wfds, nullptr, &tv);
   if (sel == 0)
     return MBEDTLS_ERR_SSL_TIMEOUT;
-  if (sel < 0)
+  if (sel < 0) {
+    ESP_LOGW(TAG, "Waiting to send failed: errno %d", errno);
     return MBEDTLS_ERR_NET_SEND_FAILED;
+  }
 
   ssize_t sent = ::send(conn->fd, buf, len, 0);
   if (sent < 0) {
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
       return MBEDTLS_ERR_SSL_WANT_WRITE;
+    ESP_LOGW(TAG, "Send failed: errno %d", errno);
     return MBEDTLS_ERR_NET_SEND_FAILED;
   }
   return static_cast<int>(sent);
@@ -509,7 +566,18 @@ bool ZabbixTlsTransport::connect_client(int fd, const std::string &hostname, uin
     return true;
 
 #ifdef MBEDTLS_SSL_TLS_C
-  std::lock_guard<std::mutex> handshake_lock(this->handshake_mutex_);
+  const int64_t gate_start_us = esp_timer_get_time();
+  if (!acquire_handshake_gate(this->handshake_gate_, timeout_ms)) {
+    conn.use_tls = false;
+    return false;
+  }
+  HandshakeGateGuard handshake_lock(this->handshake_gate_);
+  this->open_session_(conn);
+  const int64_t handshake_start_us = esp_timer_get_time();
+  const auto gate_ms = static_cast<unsigned>((handshake_start_us - gate_start_us) / 1000);
+  auto handshake_ms = [handshake_start_us]() {
+    return static_cast<unsigned>((esp_timer_get_time() - handshake_start_us) / 1000);
+  };
   mbedtls_ssl_init(&conn.ssl);
   int ret = mbedtls_ssl_setup(&conn.ssl, &this->client_conf_);
   if (ret != 0) {
@@ -533,15 +601,17 @@ bool ZabbixTlsTransport::connect_client(int fd, const std::string &hostname, uin
   while ((ret = mbedtls_ssl_handshake(&conn.ssl)) != 0) {
     if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
       log_mbedtls_err("mbedtls_ssl_handshake(client)", ret);
+      ESP_LOGW(TAG, "Client TLS handshake failed after %u ms (waited %u ms for its turn)", handshake_ms(), gate_ms);
       mbedtls_ssl_free(&conn.ssl);
       return false;
     }
     if (esp_timer_get_time() >= conn.deadline_us) {
-      ESP_LOGW(TAG, "Client TLS handshake timed out");
+      ESP_LOGW(TAG, "Client TLS handshake timed out after %u ms (waited %u ms for its turn)", handshake_ms(), gate_ms);
       mbedtls_ssl_free(&conn.ssl);
       return false;
     }
   }
+  ESP_LOGD(TAG, "Client TLS handshake took %u ms (waited %u ms for its turn)", handshake_ms(), gate_ms);
   return true;
 #else
   ESP_LOGE(TAG, "TLS support is disabled in mbedTLS");
@@ -558,7 +628,18 @@ bool ZabbixTlsTransport::accept_server(int fd, uint32_t timeout_ms, TlsConnectio
     return true;
 
 #ifdef MBEDTLS_SSL_TLS_C
-  std::lock_guard<std::mutex> handshake_lock(this->handshake_mutex_);
+  const int64_t gate_start_us = esp_timer_get_time();
+  if (!acquire_handshake_gate(this->handshake_gate_, timeout_ms)) {
+    conn.use_tls = false;
+    return false;
+  }
+  HandshakeGateGuard handshake_lock(this->handshake_gate_);
+  this->open_session_(conn);
+  const int64_t handshake_start_us = esp_timer_get_time();
+  const auto gate_ms = static_cast<unsigned>((handshake_start_us - gate_start_us) / 1000);
+  auto handshake_ms = [handshake_start_us]() {
+    return static_cast<unsigned>((esp_timer_get_time() - handshake_start_us) / 1000);
+  };
   mbedtls_ssl_init(&conn.ssl);
   int ret = mbedtls_ssl_setup(&conn.ssl, &this->server_conf_);
   if (ret != 0) {
@@ -573,15 +654,17 @@ bool ZabbixTlsTransport::accept_server(int fd, uint32_t timeout_ms, TlsConnectio
   while ((ret = mbedtls_ssl_handshake(&conn.ssl)) != 0) {
     if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
       log_mbedtls_err("mbedtls_ssl_handshake(server)", ret);
+      ESP_LOGW(TAG, "Server TLS handshake failed after %u ms (waited %u ms for its turn)", handshake_ms(), gate_ms);
       mbedtls_ssl_free(&conn.ssl);
       return false;
     }
     if (esp_timer_get_time() >= conn.deadline_us) {
-      ESP_LOGW(TAG, "Server TLS handshake timed out");
+      ESP_LOGW(TAG, "Server TLS handshake timed out after %u ms (waited %u ms for its turn)", handshake_ms(), gate_ms);
       mbedtls_ssl_free(&conn.ssl);
       return false;
     }
   }
+  ESP_LOGD(TAG, "Server TLS handshake took %u ms (waited %u ms for its turn)", handshake_ms(), gate_ms);
   return true;
 #else
   ESP_LOGE(TAG, "TLS support is disabled in mbedTLS");
@@ -695,6 +778,10 @@ void ZabbixTlsTransport::close_connection(TlsConnection &conn) {
     mbedtls_ssl_free(&conn.ssl);
 #endif
     conn.use_tls = false;
+  }
+  if (conn.has_session) {
+    conn.has_session = false;
+    this->open_sessions_--;
   }
   if (conn.fd >= 0) {
     ::close(conn.fd);

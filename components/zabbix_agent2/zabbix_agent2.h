@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <deque>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -66,8 +67,6 @@ struct BoundEntity {
   bool send_on_update{false};
   bool update_via_callback{false};
   int8_t accuracy_decimals{-1};
-  bool last_has_state{false};
-  std::string last_value;
 };
 
 struct ItemSnapshot {
@@ -117,6 +116,7 @@ struct ActiveServerCluster {
   int64_t last_flush_ms{0};
   int64_t next_retry_flush_ms{0};
   int64_t flush_retry_ms{0};
+  uint8_t build_failures{0};
   bool upload_enabled{true};
   bool host_missing{false};
   std::vector<ActiveItem> items;
@@ -199,7 +199,7 @@ class ZabbixAgent2Component : public Component {
     this->entities_.push_back(BoundEntity{key, EntityDomain::SENSOR,
                                            static_cast<sensor::Sensor *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
-                                           send_on_change, send_on_update, false, decimals, false, ""});
+                                           send_on_change, send_on_update, false, decimals});
     if (send_on_update)
       this->register_update_callback_(obj);
   }
@@ -220,7 +220,7 @@ class ZabbixAgent2Component : public Component {
     this->entities_.push_back(BoundEntity{key, EntityDomain::BINARY_SENSOR,
                                            static_cast<binary_sensor::BinarySensor *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
-                                           send_on_change, send_on_update, false, -1, false, ""});
+                                           send_on_change, send_on_update, false, -1});
 #ifdef USE_BINARY_SENSOR_RAW_CALLBACK
     if (send_on_update) {
       this->entities_.back().update_via_callback = true;
@@ -245,7 +245,7 @@ class ZabbixAgent2Component : public Component {
     this->entities_.push_back(BoundEntity{key, EntityDomain::TEXT_SENSOR,
                                            static_cast<text_sensor::TextSensor *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
-                                           send_on_change, send_on_update, false, -1, false, ""});
+                                           send_on_change, send_on_update, false, -1});
     if (send_on_update)
       this->register_update_callback_(obj);
   }
@@ -266,7 +266,7 @@ class ZabbixAgent2Component : public Component {
     this->entities_.push_back(BoundEntity{key, EntityDomain::SWITCH,
                                            static_cast<switch_::Switch *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
-                                           send_on_change, send_on_update, false, -1, false, ""});
+                                           send_on_change, send_on_update, false, -1});
     if (send_on_update)
       this->register_update_callback_(obj);
   }
@@ -287,7 +287,7 @@ class ZabbixAgent2Component : public Component {
     this->entities_.push_back(BoundEntity{key, EntityDomain::NUMBER,
                                            static_cast<number::Number *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
-                                           send_on_change, send_on_update, false, decimals, false, ""});
+                                           send_on_change, send_on_update, false, decimals});
     if (send_on_update)
       this->register_update_callback_(obj);
   }
@@ -308,7 +308,7 @@ class ZabbixAgent2Component : public Component {
     this->entities_.push_back(BoundEntity{key, EntityDomain::SELECT,
                                            static_cast<select::Select *>(obj), static_cast<EntityBase *>(obj), poller, name, description, has_description,
                                            poller != nullptr ? poller->get_update_interval() : 0,
-                                           send_on_change, send_on_update, false, -1, false, ""});
+                                           send_on_change, send_on_update, false, -1});
     if (send_on_update)
       this->register_update_callback_(obj);
   }
@@ -340,13 +340,13 @@ class ZabbixAgent2Component : public Component {
   static void passive_client_trampoline_(void *arg);
 
   int connect_tcp_(const std::string &host, uint16_t port, uint32_t timeout_ms);
-  bool send_zbx_request_(const ServerEndpoint &ep, const std::string &json_payload,
+  bool send_zbx_request_(const ServerEndpoint &ep, std::string_view json_payload,
                          std::string &json_response, bool expect_response = true,
                          int64_t deadline_ms = 0, bool *write_started = nullptr);
-  bool send_to_cluster_(ActiveServerCluster &cluster, const std::string &json_payload,
+  bool send_to_cluster_(ActiveServerCluster &cluster, std::string_view json_payload,
                         std::string &json_response, bool expect_response = true,
                         int64_t deadline_ms = 0);
-  bool write_zbx_packet_(TlsConnection &conn, const std::string &json_payload,
+  bool write_zbx_packet_(TlsConnection &conn, std::string_view json_payload,
                          int64_t deadline_ms = 0);
   bool read_zbx_packet_(TlsConnection &conn, std::string &json_payload);
 

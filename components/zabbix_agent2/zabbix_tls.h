@@ -2,11 +2,13 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
-#include <mutex>
 #include <string>
 #include <vector>
 
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <mbedtls/version.h>
 #if MBEDTLS_VERSION_MAJOR < 4
 #include <mbedtls/ctr_drbg.h>
@@ -27,6 +29,7 @@ enum class TlsMode : uint8_t {
 struct TlsConnection {
   int fd{-1};
   bool use_tls{false};
+  bool has_session{false};
   mbedtls_ssl_context ssl{};
   int64_t deadline_us{0};
 };
@@ -74,7 +77,10 @@ class ZabbixTlsTransport {
 
   TlsMode connect_mode_{TlsMode::UNENCRYPTED};
   TlsMode accept_mode_{TlsMode::UNENCRYPTED};
-  mutable std::mutex handshake_mutex_;
+  void open_session_(TlsConnection &conn);
+
+  SemaphoreHandle_t handshake_gate_{nullptr};
+  std::atomic<int> open_sessions_{0};
   bool initialized_{false};
   bool server_enabled_{false};
 
