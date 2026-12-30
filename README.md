@@ -209,6 +209,47 @@ openssl x509 -in zabbix_server.crt -noout -issuer -subject \
   -nameopt esc_2253,esc_ctrl,utf8,dump_nostr,dump_unknown,dump_der,sep_comma_plus,dn_rev,sname
 ```
 
+#### Handshake timeouts
+
+An occasional TLS handshake can be cut off by the Zabbix server. The server allows `Timeout` seconds for an incoming handshake, 3 by default.
+
+A certificate handshake already takes the original ESP32 about 1.5 seconds, so little time is left for delays. A weak WiFi signal, lost packets that must be sent again, WiFi power saving, or Bluetooth sharing the radio can use up the rest.
+
+The Zabbix server logs:
+
+```text
+failed to accept an incoming connection: from 192.168.1.20: SSL_accept() timed out
+```
+
+ESPHome logs, in an example from another occasion (`errno 104` means the server closed the connection):
+
+```text
+[W][zabbix_agent2.tls:513]: Send failed: errno 104
+[W][zabbix_agent2.tls:077]: mbedtls_ssl_handshake(client) failed: -0x004e (UNKNOWN ERROR CODE (004E))
+[W][zabbix_agent2.tls:604]: Client TLS handshake failed after 3036 ms (waited 0 ms for its turn)
+```
+
+A failure time close to the server's `Timeout` points to this problem. Certificate or PSK errors normally fail every time instead.
+
+Active check values stay buffered and are retried. Sender values expire after 5 seconds and are not retried.
+
+To give the handshake more time, raise the timeout on the Zabbix server, then restart it. The allowed range is 1–30 seconds, and the setting applies to the whole server. If the device connects to a Zabbix proxy, change it on the proxy.
+
+In `zabbix_server.conf` or `zabbix_proxy.conf`:
+
+```ini
+Timeout=10
+```
+
+With the official Docker images, set the environment variable and recreate the container:
+
+```yaml
+environment:
+  ZBX_TIMEOUT: "10"
+```
+
+On the device, set `power_save_mode: none` under `wifi:`, and improve the WiFi signal if it is weak.
+
 ## Tested versions
 
 Tested with ESPHome 2026.11.3 (ESP-IDF 5.5.6, Arduino 3.3.12) and ESPHome 2026.12.2 (ESP-IDF 6.1.1, Arduino 4.0.0).
